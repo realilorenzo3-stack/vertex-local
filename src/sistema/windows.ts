@@ -1,0 +1,56 @@
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Scheda, Sistema } from "./tipi.ts";
+
+// Windows cerca un programma prima nella cartella corrente e poi nel PATH: un "git.exe" messo dentro un progetto scaricato partirebbe al posto di quello vero, solo aprendo la cartella.
+// Con questa variabile si cerca solo nel PATH. Vale per ciò che avvia Vertex; i comandi approvati dall'utente la ritrovano com'era, altrimenti "build.cmd" dentro uno script smetterebbe di funzionare.
+const VIA = "NoDefaultCurrentDirectoryInExePath", prima = process.env[VIA]; if (process.platform === "win32") process.env[VIA] = "1";
+/** Le variabili per i comandi approvati dall'utente. */
+export const ambiente = (): NodeJS.ProcessEnv => { const e = { ...process.env }; if (prima === undefined) delete e[VIA]; return e; };
+
+const PS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"], UTF8 = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ";
+// Windows PowerShell legge i file UTF-8 come ANSI e rovina gli accenti quando li riscrive: qui l'UTF-8 diventa la regola.
+const PRELUDE = UTF8 + "foreach($c in 'Get-Content','Set-Content','Add-Content','Out-File','Select-String','Import-Csv','Export-Csv'){$PSDefaultParameterValues[$c+':Encoding']='utf8'}; ";
+
+/** Il file che si avvierebbe scrivendo questo nome nel terminale. */
+function cerca(exe: string): string {
+  const est = path.extname(exe) ? [""] : [".com", ".exe", ".bat", ".cmd"], posti = /[\\/]/.test(exe) ? [""] : (process.env.PATH || "").split(";").filter(Boolean);
+  for (const d of posti) for (const e of est) { const f = d ? path.join(d, exe + e) : exe + e; if (fs.existsSync(f)) return f; } return exe;
+}
+
+/** Sceglie fra le schede elencate da nvidia-smi quella con più memoria. Con più di una, il motore va legato a quella: da solo le userebbe tutte. */
+export function scegliScheda(csv: string): Scheda | undefined {
+  const l = csv.trim().split(/\r?\n/).map(r => r.split(",").map(x => x.trim())).filter(r => r.length >= 6 && +r[2] > 0).map(([id, nome, tot, lib, driver, cc]) => ({ id, nome, totale: +tot, libera: +lib || 0, driver, calcolo: parseFloat(cc) || undefined }));
+  const buone = l.filter(s => !s.calcolo || s.calcolo >= 7.5), s = (buone.length ? buone : l).sort((a, b) => b.totale - a.totale)[0]; if (!s) return;
+  const { id, ...resto } = s; return l.length > 1 ? { ...resto, env: { CUDA_VISIBLE_DEVICES: id } } : resto;
+}
+export const windows: Sistema = {
+  nome: "Windows, PowerShell", shell: "PowerShell", server: "llama-server.exe", gruppo: false, motoreDa: 7, unificata: false, finestraMax: Infinity,
+  versione: `Windows ${+os.release().split(".")[2] >= 22000 ? 11 : 10} (${os.release()})`, librerie: ["cublas64_13.dll", "cublasLt64_13.dll"],
+  dati: path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Vertex"),
+  motore: { files: [["llama-b13718-bin-win-cuda-13.5-x64.zip", "c82712c64e9c43b500985209d66b53414360cecfc157a5c15eabd0a692b8bc48"], ["cudart-llama-bin-win-cuda-13.5-x64.zip", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"]], byte: 656131090 },
+  lms: path.join(os.homedir(), ".lmstudio", "bin", "lms.exe"), python: "python",
+  comando: c => ["powershell.exe", [...PS, PRELUDE + c]],
+  verifica: c => ["powershell.exe", [...PS, UTF8 + c + "; if ($LASTEXITCODE) { exit $LASTEXITCODE } elseif (-not $?) { exit 1 }"]],
+  programma: (exe, args) => {
+    const vero = cerca(exe); if (!/\.(cmd|bat)$/i.test(vero)) return [vero, args, false];
+    // npx, uvx e simili su Windows sono file .cmd: li può avviare solo cmd.exe, e gli argomenti vanno protetti due volte, per lui e per il programma.
+    const speciali = /[()%!^"<>&|;,\s]/g, q = (s: string) => `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`.replace(speciali, "^$&"); return [process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", `"${[vero.replace(speciali, "^$&"), ...args.map(q)].join(" ")}"`], true];
+  },
+  chiudi: pid => { try { execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch {} },
+  attivo: (pid, exe) => { try { return execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).toLowerCase().includes(`"${path.basename(exe).toLowerCase()}"`); } catch { return false; } },
+  cartella: () => new Promise((ok, no) => execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", UTF8 + "Add-Type -AssemblyName System.Windows.Forms; $o=New-Object Windows.Forms.Form -Property @{TopMost=$true}; $d=New-Object Windows.Forms.FolderBrowserDialog; $d.Description='Cartella di lavoro per Vertex'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}"], { windowsHide: true, encoding: "utf8" }, (e, o) => e ? no(e) : ok(o.trim()))),
+  appunti: testo => new Promise((ok, no) => { const p = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], { windowsHide: true }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
+  apri: url => { spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true, windowsHide: true }).unref(); },
+  estrai: (file, dove) => spawnSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dove], { windowsHide: true }).status === 0,
+  scambio: async () => 0,
+  capienza: undefined, calore: async () => 0,
+  sveglio: () => () => {}, // non ancora fatto: su Windows serve una chiamata di sistema (SetThreadExecutionState)
+  // undefined se non c'è una scheda NVIDIA: in quel caso decide llama.cpp.
+  scheda: () => new Promise(ok => execFile("nvidia-smi", ["--query-gpu=uuid,name,memory.total,memory.free,driver_version,compute_cap", "--format=csv,noheader,nounits"], { windowsHide: true, timeout: 6000 }, (e, o) => ok(e ? undefined : scegliScheda(o)))),
+  ostacoli: s => !s ? ["Non trovo una scheda NVIDIA. Questa versione è fatta per le schede NVIDIA: senza, i modelli girano solo sul processore, a poche parole al secondo. Se la scheda c'è, installa il driver da nvidia.com e riapri Vertex."]
+    : s.calcolo && s.calcolo < 7.5 ? [`${s.nome} è di una generazione che il motore non supporta: servono una GTX 16 o una RTX.`]
+    : [...(parseInt(s.driver || "999") < 580 ? [`Il driver NVIDIA è il ${s.driver}: serve il 580 o uno più recente. Aggiornalo da nvidia.com, poi riapri Vertex.`] : []), ...(s.totale < 5600 ? [`${s.nome} ha ${Math.round(s.totale / 1024)} GB di memoria: il motore di Vertex ne chiede almeno 6.`] : [])],
+};

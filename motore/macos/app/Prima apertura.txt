@@ -1,0 +1,50 @@
+VERTEX: PRIMA APERTURA
+
+1. Trascina Vertex nella cartella Applicazioni e aprilo da lì.
+
+2. macOS dirà che non può verificare l'app. È normale: Vertex non è
+   ancora firmato con un account Apple a pagamento. Fallo solo se hai
+   ricevuto l'app da chi la sviluppa. Premi "Fine", non "Sposta nel
+   Cestino", poi:
+   - apri Impostazioni di Sistema, Privacy e sicurezza
+   - scorri fino a "Vertex è stato bloccato" e premi "Apri comunque"
+   - conferma con la password del Mac
+   Serve una volta sola.
+
+3. Nella pagina Modelli premi Scarica accanto a quello consigliato.
+   Pesano da 10 a 38 GB. Il download si può interrompere: riparte da
+   dove era.
+
+4. Torna su Nuova chat e scrivi. Il primo messaggio aspetta che il
+   modello si carichi.
+
+COSA SERVE
+Un Mac con processore Apple (M1 o successivo), almeno 8 GB di memoria,
+macOS 14.5 o successivo. Con 8 GB chiudi gli altri programmi prima di
+usare un modello, soprattutto il browser: fa molta differenza.
+
+COSA ASPETTARSI
+È una versione di prova. Finora è stata usata solo su un MacBook Air M2
+da 8 GB: con Qwen4 scrive da 11 a 15 token al secondo (un token è un
+pezzo di parola). I modelli sono molto compressi e possono sbagliare:
+controlla le cose importanti. Se dai a Vertex una cartella può
+modificarne i file ed eseguire comandi: prima ti chiede conferma, leggi
+che cosa stai per approvare.
+
+PRIVACY
+Il modello gira sul tuo Mac: chat e documenti non escono dal computer.
+Vanno su internet solo i download, la ricerca web se la attivi, e le
+connessioni che aggiungi tu.
+
+SE QUALCOSA NON VA
+Pagina Modelli, "Copia il resoconto", e incollalo a chi ti ha mandato
+Vertex con due righe su che cosa stavi facendo. Contiene i dati tecnici
+del Mac, non le chat né il tuo nome.
+Per misurare la velocità: Impostazioni, "Questo computer", "Prova".
+
+PER TOGLIERLO
+Chat e modelli stanno in una cartella che si apre dal menu Vertex,
+"Mostra i dati nel Finder". Cestina quella cartella e l'app.
+
+LICENZA
+Vertex è software libero con licenza MIT (Licenza.txt), senza garanzie.

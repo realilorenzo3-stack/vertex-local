@@ -1,0 +1,49 @@
+VERTEX {{VERSIONE}}, versione di prova per Windows
+
+Vertex fa girare modelli di intelligenza artificiale sul tuo PC: conversazioni, documenti, lavoro sui file. Nessun account, nessun costo. Ciò che scrivi resta sul computer.
+
+
+CHE COSA SERVE
+- Windows 10 o 11
+- Scheda NVIDIA GTX 16 o RTX, con almeno 6 GB di memoria
+- Driver NVIDIA 580 o più recente (nvidia.com)
+- 16 GB di RAM
+- Spazio libero: circa 3 GB per il motore, più il modello (da 7 a 24 GB per quelli consigliati). Meglio un SSD
+Le schede AMD e Intel non sono ancora supportate.
+
+
+COME SI AVVIA
+1. Estrai tutta la cartella dallo zip (tasto destro, Estrai tutto).
+2. Apri vertex.cmd. Si apre il browser.
+3. Nella pagina Modelli controlla che accanto a "Questo computer" ci sia scritto "Adatto".
+4. Premi Scarica accanto al modello consigliato. Insieme arriva anche il motore. Puoi chiudere: la volta dopo riparte da dov'era.
+5. Torna su Nuova chat e scrivi. Il primo messaggio aspetta che il modello si carichi, circa 15-30 secondi.
+
+Tieni aperta la finestra nera: è il programma. Chiudendola si chiude Vertex.
+Chi preferisce il terminale può aprire terminale.cmd.
+
+Windows può avvisare che l'autore è sconosciuto, perché il programma non è ancora firmato. Se l'hai scaricato da github.com/realilorenzo3-stack/vertex-local: Ulteriori informazioni, poi Esegui comunque. Su alcuni PC nuovi "Controllo intelligente delle app" blocca i programmi non firmati senza dare scelta: in quel caso faccelo sapere.
+
+
+PER ANDARE PIÙ VELOCE
+Prima di caricare un modello chiudi giochi, programmi pesanti e le schede del browser che non usi: contano la memoria della scheda e la RAM libere.
+
+
+A CHE COSA FARE ATTENZIONE
+- È una versione di prova. È stata usata a fondo su un solo PC: il tuo aiuta a capire dove non funziona.
+- I modelli sono molto compressi e possono sbagliare. Controlla le cose importanti.
+- Se dai a Vertex una cartella, può modificarne i file ed eseguire comandi con i tuoi permessi. Ti chiede conferma prima: leggi che cosa stai per approvare.
+- Va in rete solo per scaricare motore e modelli (GitHub, Hugging Face), per le ricerche se accendi il web, e per le connessioni che aggiungi tu.
+
+
+SE QUALCOSA NON VA
+Pagina Modelli, pulsante "Copia il resoconto", e incollalo su https://github.com/realilorenzo3-stack/vertex-local/issues insieme a due righe su che cosa stavi facendo. Contiene i dati tecnici del PC. Non contiene le chat, il tuo nome o quello del computer.
+Se la pagina non si apre: apri il terminale in questa cartella e scrivi   .\vertex controlla
+
+
+LICENZA
+Vertex è software libero, con licenza MIT (file LICENSE): puoi usarlo, copiarlo e modificarlo, lasciando il nome dell'autore. È fornito senza garanzie. I programmi e le librerie di altri autori sono elencati in LICENZE.txt. Ogni modello ha la propria licenza.
+
+
+PER TOGLIERLO
+Elimina questa cartella e, per liberare lo spazio di modelli e chat, la cartella Vertex dentro %LOCALAPPDATA%.

@@ -1,0 +1,8 @@
+@echo off
+setlocal
+rem Il pacchetto porta con se' Node. In una copia presa da GitHub si usa quello installato.
+if not exist "%~dp0bin\vertex.js" echo Prima estrai tutta la cartella dallo zip: tasto destro, Estrai tutto. & pause & exit /b 1
+set "NODO=%~dp0node\node.exe"
+if exist "%NODO%" (set "PATH=%PATH%;%~dp0node") else (set "NODO=node" & where node >nul 2>nul || (echo Manca Node.js 24 o successivo: scaricalo da https://nodejs.org e riprova. & pause & exit /b 1))
+"%NODO%" "%~dp0bin\vertex.js" %*
+if errorlevel 1 pause

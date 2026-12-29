@@ -1,0 +1,93 @@
+# Vertex
+
+An AI agent and chat for the computer you already have. Vertex runs large open models on an ordinary 8 GB graphics card, or on a MacBook Air, with its own inference engine. Around the model there is an agent built on one idea: on a normal computer the context window is the scarcest resource, so nothing goes into it without a reason.
+
+![Vertex fixing a failing test with Qwen4 35B](immagini/agent.webp)
+
+**This is an early test version.** It has been used at length on one PC and one Mac. We want to find out where it breaks: [tell us](https://github.com/realilorenzo3-stack/vertex-local/issues).
+
+The interface is in Italian for now. The models answer in the language you write in.
+
+[Leggilo in italiano](README.it.md)
+
+## Download
+
+| | Windows | macOS |
+|---|---|---|
+| File | [Vertex-0.8.2-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.2/Vertex-0.8.2-windows.zip) | [Vertex-0.8.2-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.2/Vertex-0.8.2-mac.dmg) |
+| System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
+| Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
+| Memory | 16 GB of RAM | 8 GB, more is better |
+| Disk | 3 GB for the engine, plus 7 to 24 GB for a model | 7 to 24 GB for a model |
+
+AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each file is on the [release page](https://github.com/realilorenzo3-stack/vertex-local/releases).
+
+### First start on Windows
+1. Right click the zip, **Extract all**.
+2. Open `vertex.cmd`. The programs are not signed yet, so Windows may warn you: **More info**, then **Run anyway**. Some new PCs have Smart App Control, which blocks unsigned programs without offering a choice.
+3. The browser opens. On the page **Modelli** (models), check that your PC is marked **Adatto** (suitable) and press **Scarica** (download) next to the recommended model. The engine comes with it.
+4. Press **Nuova chat** (new chat) and write. The first message waits 15 to 30 seconds while the model loads.
+
+Keep the black window open: that is the program.
+
+### First start on macOS
+1. Drag Vertex into Applications and open it from there.
+2. The app is not signed with a paid Apple account, so macOS will say it cannot verify it. Press **Done**, then go to **System Settings**, **Privacy & Security**, scroll down and press **Open Anyway**. You only do this once.
+3. On the page **Modelli** press **Scarica** next to the recommended model, then **Nuova chat**.
+
+With 8 GB, close other programs first, above all the browser.
+
+## What to expect
+Tokens per second while writing. PC: GeForce RTX 5060 with 8 GB, 16 GB of RAM. Mac: MacBook Air M2 with 8 GB.
+
+| Model | Download on PC | PC | Mac |
+|---|---|---|---|
+| Qwen4 35B A3B | 24.3 GB | 47–78 | 11–15 |
+| Gemma 4 26B A4B | 15.4 GB | 47–90 | 10.9 |
+| Inkling 2 Mini | 9.8 GB | 56–70 | 7.5 |
+| Ternary Bonsai 2.5 27B | 6.9 GB | 54–110 | not available |
+
+Against llama.cpp b13718 with the same files and settings, on that PC, Vertex writes about 1.3 times faster with Qwen4 35B and twice as fast with Inkling 2 Mini, and reads about 1.8 times faster with both. The weights are the same files, untouched.
+
+Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit in memory: Nemotron 3.5 Bolt 74B at 12–16 tokens per second, Qwen3.8 Flash-Next at 4–7.
+
+## What it does
+- **Works on a folder**: reads, searches, edits and runs commands. It asks first, shows every changed line, and can undo.
+- **Keeps the context small**: instructions and tools take 375 tokens with Qwen4 and 941 with Inkling when a project is open, about 40 in a plain chat. When the window fills, it condenses it while you read.
+- **Reads** PDF, Word, Excel, PowerPoint, code and images.
+- **Browser or terminal**: `vertex.cmd` or `terminale.cmd`, with the same chats and the same model in memory.
+- **Agents, commands, MCP connections, an OpenAI-compatible endpoint**: all off until you turn them on.
+
+## Before you use it
+- The models are heavily compressed and make mistakes. Check what matters.
+- If you give Vertex a folder, it can change files and run commands with your permissions. Read what you approve.
+- If you turn on the web in a chat that also has a folder, the model picks the pages it opens. A malicious page could try to talk it into sending out pieces of your files. Keep the web off when the files are confidential. It is off by default.
+- Chats and documents are not sent anywhere else. Vertex goes online to download the engine and the models (GitHub, Hugging Face), to search the web if you turn that on (DuckDuckGo), and for the connections you add. No account, no telemetry.
+
+## If something goes wrong
+On the page **Modelli** press **Copia il resoconto** (copy the report) and paste it into a [new issue](https://github.com/realilorenzo3-stack/vertex-local/issues/new/choose). It holds the technical details of the computer, not your chats or your name. If the page does not open, run `.\vertex controlla` in a terminal in the Vertex folder.
+
+Found a security problem? Please use [private reporting](https://github.com/realilorenzo3-stack/vertex-local/security/advisories/new) instead of an issue.
+
+## Run it from source
+You need Node 24 or later.
+
+```
+npm ci
+node bin/vertex.js        # browser
+node bin/vertex.js chat   # terminal
+npm test
+```
+
+Without the Vertex engine it falls back to the official llama.cpp, which is slower. To build ours: [`motore/windows/compila.cmd`](motore/windows/LEGGIMI.md) (Visual Studio Build Tools 2022, CUDA 13.5) or [`motore/macos/compila.sh`](motore/macos/LEGGIMI.md). Both apply a patch to llama.cpp b13718. Code comments and technical notes are in Italian.
+
+| Folder | What is in it |
+|---|---|
+| `src/`, `bin/` | The agent, the context rules, the server, the terminal interface |
+| `ui/` | The browser interface |
+| `motore/` | The engine: our patches to llama.cpp, build scripts, how it works |
+| `pacchetto/` | Builds the packages |
+| `test/`, `bench/` | Automatic tests, and tasks for real models |
+
+## Licence
+[MIT](LICENSE), © 2026 Lorenzo Reali. The engine is built on [llama.cpp](https://github.com/ggml-org/llama.cpp), also MIT. Its notice is in [motore/LICENSE-llama.cpp.txt](motore/LICENSE-llama.cpp.txt). The packages list every other library in `LICENZE.txt`. Models are not part of this project and each has its own licence.

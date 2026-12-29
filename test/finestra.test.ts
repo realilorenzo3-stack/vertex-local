@@ -1,0 +1,42 @@
+import { TMP } from "./setup.ts"; import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs"; import path from "node:path";
+const { autoCtx } = await import("../src/backends/llama.ts"), { listModels, weigh } = await import("../src/models.ts"), { DIRS, loadSettings, saveSettings } = await import("../src/config.ts");
+const { catalogo } = await import("../src/consigli.ts"), consigliati = (nostro: boolean) => catalogo(Infinity, nostro).map(c => c.id);
+/** Un GGUF minimo: metadati e intestazioni dei tensori, senza pesi veri. */
+function gguf(name: string, kv: Record<string, any>, tensors: string[]) {
+  const p: Buffer[] = [], u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); p.push(b); }, u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); p.push(b); }, str = (s: string) => { u64(Buffer.byteLength(s)); p.push(Buffer.from(s)); };
+  p.push(Buffer.from("GGUF")); u32(3); u64(tensors.length); u64(Object.keys(kv).length);
+  for (const [k, v] of Object.entries(kv)) { str(k); if (typeof v === "string") { u32(8); str(v); } else if (Array.isArray(v)) { u32(9); u32(4); u64(v.length); v.forEach(u32); } else { u32(4); u32(v); } }
+  tensors.forEach((t, i) => { str(t); u32(1); u64(32); u32(0); u64(i * 128); }); const f = path.join(TMP, name); fs.writeFileSync(f, Buffer.concat([...p, Buffer.alloc(64 + tensors.length * 128)])); return f;
+}
+test("memoria del contesto calcolata strato per strato (Gemma 4: pochi strati globali, con una sola testa)", () => {
+  const A = "gemma4", f = gguf("g.gguf", { "general.architecture": A, [A + ".block_count"]: 12, [A + ".embedding_length"]: 3840, [A + ".attention.head_count"]: 16, [A + ".attention.head_count_kv"]: [8, 8, 8, 8, 8, 1, 8, 8, 8, 8, 8, 1], [A + ".attention.key_length"]: 512, [A + ".attention.key_length_swa"]: 256, [A + ".attention.sliding_window"]: 1024, [A + ".attention.sliding_window_pattern"]: [1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0] }, Array.from({ length: 12 }, (_, i) => `blk.${i}.attn_q.weight`)), w = weigh({ path: f });
+  assert.equal(w.kvPerToken, 2 * 1 * 512 * 4); assert.equal(Math.round(w.kvFixed), Math.round(10 * 8 * 256 * 4 * 5120 / 2 ** 20));
+  // Inkling 2: 24 strati, quelli da 6 a 17 percorsi tre volte. Misurato: 8 strati globali e 40 a finestra.
+  const I = "inkling2_loop", k = weigh({ path: gguf("i.gguf", { "general.architecture": I, [I + ".block_count"]: 24, [I + ".embedding_length"]: 2304, [I + ".loop.count"]: 3, [I + ".loop.start"]: 6, [I + ".loop.end"]: 18, [I + ".attention.head_count"]: 24, [I + ".attention.head_count_kv"]: Array(24).fill(8), [I + ".attention.key_length"]: 128, [I + ".attention.key_length_swa"]: 128, [I + ".attention.sliding_window"]: 1024, [I + ".attention.sliding_window_pattern"]: Array.from({ length: 24 }, (_, i) => +(i % 6 !== 5)) }, Array.from({ length: 24 }, (_, i) => `blk.${i}.attn_q.weight`)) }); assert.equal(k.kvPerToken, 8 * 4096); assert.equal(k.kvFixed, 40 * 4096 * 5120 / 2 ** 20); assert.equal(k.win, 1024);
+});
+test("finestra automatica: ampia quando costa poco, ridotta quando toglierebbe spazio al modello", () => {
+  const moe: any = { moe: true, ctxTrain: 1048576 }, q = { experts: 9312, lazy: 10987, rest: 2004, kvPerToken: 22528, kvFixed: 0 }, dense: any = { ctxTrain: 262144 }, d = { experts: 0, lazy: 0, rest: 4000, kvPerToken: 65536, kvFixed: 0 };
+  assert.equal(autoCtx(moe, 7300, q), 65536); assert.ok(autoCtx(moe, 5000, q) < 65536); assert.equal(autoCtx(dense, 7300, d), 65536); assert.ok(autoCtx(dense, 6000, d) < 65536); assert.equal(autoCtx({ ctxTrain: 8192 } as any, 7300, d), 8192); assert.equal(autoCtx(dense, undefined, undefined), 32768);
+});
+test("impostazioni della 0.1: la finestra fissa di serie diventa automatica, una scelta diversa resta", () => {
+  const f = path.join(DIRS.data, "settings.json"); fs.writeFileSync(f, '{"ctx":32768,"model":"x"}'); assert.equal(loadSettings().ctx, 0); assert.equal(loadSettings().model, "x"); saveSettings({ ctx: 32768 }); assert.equal(loadSettings().ctx, 32768);
+  fs.writeFileSync(f, '{"ctx":16384}'); assert.equal(loadSettings().ctx, 16384); fs.rmSync(f);
+});
+test("modelli più grandi della memoria: consigliati solo dove c'è il motore di Vertex", () => {
+  assert.deepEqual(consigliati(true).filter(c => !consigliati(false).includes(c)), ["gemma26", "bonsai", "nemotron", "flash", "llama70", "ripple"]);
+});
+test("un livello di contesto su quattro nei modelli ibridi, bozze nello stesso file, pesi ternari", () => {
+  // Come in Qwen3.8 27B: il livello 0 tiene uno stato fisso e non occupa memoria del contesto, l'ultimo è quello delle bozze.
+  const A = "qwen35", kv = { "general.architecture": A, "general.file_type": 143, [A + ".block_count"]: 3, [A + ".nextn_predict_layers"]: 1, [A + ".embedding_length"]: 512, [A + ".attention.head_count"]: 8, [A + ".attention.head_count_kv"]: 2, [A + ".attention.key_length"]: 64, [A + ".attention.value_length"]: 64 };
+  fs.mkdirSync(DIRS.models, { recursive: true }); const f = path.join(DIRS.models, "Bonsai-mtp.gguf"); fs.renameSync(gguf("t.gguf", kv, ["token_embd.weight", "blk.0.ssm_in.weight", "blk.0.attn_norm.weight", "blk.0.ffn_up.weight", "blk.1.attn_q.weight", "blk.1.ffn_up.weight", "blk.1.ffn_down.weight", "blk.2.nextn.eh_proj.weight", "blk.2.ffn_up.weight", "output.weight"]), f); fs.renameSync(gguf("t.gguf", { "general.architecture": "clip" }, ["v.blk.0.attn_q.weight"]), path.join(DIRS.models, "Bonsai-mmproj-Q8_0.gguf"));
+  const w = weigh({ path: f }), mb = (n: number) => n * 128 / 2 ** 20; assert.equal(w.mtp, mb(2)); assert.deepEqual(w.ffn, [mb(1), mb(2)]); assert.equal(w.emb, mb(1)); assert.equal(w.kvPerToken, 2 * 2 * 64 * 2);
+  const l = listModels().filter(m => m.own); assert.deepEqual(l.map(m => [m.id, m.ternario, m.vision]), [["Bonsai-mtp", true, true]]); fs.rmSync(DIRS.models, { recursive: true });
+});
+test("modelli di bozze: si abbinano a quello denso accanto e non compaiono da soli", () => {
+  const dir = path.join(DIRS.models, "Grande"); fs.mkdirSync(path.join(dir, "bozze"), { recursive: true }); fs.mkdirSync(path.join(DIRS.models, "Onda"), { recursive: true }); const fai = (n: string, arch: string, altro = {}) => fs.renameSync(gguf("t.gguf", { "general.architecture": arch, ...altro }, ["output.weight", "token_embd.weight", "blk.0.attn_q.weight"]), path.join(DIRS.models, n));
+  fai("Grande/Grande-IQ2.gguf", "llama"); fai("Grande/bozze/Piccolo-Q4.gguf", "llama"); fai("Grande/Esperti.gguf", "x", { "x.expert_count": 8 }); fai("Onda/Onda.gguf", "ricursive"); fai("Onda/Onda-DFlash2-Q4.gguf", "dflash");
+  const l = listModels().filter(m => m.own), b = (id: string) => l.find(m => m.id === id)?.bozza; assert.deepEqual(l.map(m => m.id).sort(), ["Esperti", "Grande-IQ2", "Onda"]); assert.equal(b("Grande-IQ2"), path.join(dir, "bozze", "Piccolo-Q4.gguf")); assert.equal(b("Onda"), path.join(DIRS.models, "Onda", "Onda-DFlash2-Q4.gguf")); assert.equal(b("Esperti"), undefined);
+  // Fuori dai livelli resta sulla scheda solo l'uscita: la tabella delle parole sta in RAM.
+  assert.equal(weigh({ path: path.join(dir, "Grande-IQ2.gguf") }).head, 128 / 2 ** 20); fs.rmSync(DIRS.models, { recursive: true });
+});
+test.after(() => { setTimeout(() => process.exit(), 50); });

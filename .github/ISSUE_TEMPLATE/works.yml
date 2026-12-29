@@ -1,0 +1,10 @@
+name: It works on my computer
+description: Funziona sul mio computer. Just as useful - we have only tried one PC and one Mac
+body:
+  - type: textarea
+    id: report
+    attributes: { label: Report, description: "`vertex controlla --prova`, or Settings (Impostazioni), \"Questo computer\", \"Prova\". It measures the speed in a minute or two. No chats and no names, but have a look before you send it: issues are public.", render: text }
+    validations: { required: true }
+  - type: textarea
+    id: notes
+    attributes: { label: Anything that got in your way }

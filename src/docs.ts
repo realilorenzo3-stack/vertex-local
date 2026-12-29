@@ -1,0 +1,131 @@
+// Estrae il testo dagli allegati e, se sono lunghi, sceglie solo i brani utili alla domanda.
+import zlib from "node:zlib";
+import path from "node:path";
+
+const MAX_XML = 200 << 20;
+/** Lettore ZIP minimo (docx, xlsx, pptx sono ZIP). */
+export function unzip(buf: Buffer): Map<string, () => Buffer> {
+  let e = buf.length - 22; while (e >= 0 && buf.readUInt32LE(e) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("archivio non valido");
+  const out = new Map<string, () => Buffer>(); let p = buf.readUInt32LE(e + 16);
+  for (let i = buf.readUInt16LE(e + 10); i > 0; i--) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error("archivio non valido");
+    const method = buf.readUInt16LE(p + 10), csize = buf.readUInt32LE(p + 20), nl = buf.readUInt16LE(p + 28), xl = buf.readUInt16LE(p + 30), cl = buf.readUInt16LE(p + 32), off = buf.readUInt32LE(p + 42);
+    const name = buf.toString("utf8", p + 46, p + 46 + nl);
+    out.set(name, () => { const s = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28), d = buf.subarray(s, s + csize); return method === 0 ? d : zlib.inflateRawSync(d, { maxOutputLength: MAX_XML }); });
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+const ent = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => {
+  if (e[0] === "#") { const n = e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : +e.slice(1); return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ""; }
+  return ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " } as any)[e.toLowerCase()] ?? m;
+});
+const xmlText = (x: string) => ent(x.replace(/<[^>]+>/g, ""));
+
+function docx(z: Map<string, () => Buffer>) {
+  const x = z.get("word/document.xml")!().toString("utf8");
+  return x.replace(/<w:tr[ >].*?<\/w:tr>/gs, r => "| " + [...r.matchAll(/<w:tc[ >].*?<\/w:tc>/gs)].map(c => xmlText(c[0].replace(/<\/w:p>/g, " ")).trim()).join(" | ") + " |\n")
+    .replace(/<w:p[ >].*?<\/w:p>/gs, p => { const h = /<w:pStyle w:val="(?:Heading|Titolo)(\d)"/.exec(p); return (h ? "#".repeat(+h[1]) + " " : "") + xmlText(p.replace(/<w:tab\/>/g, "\t").replace(/<w:br[^>]*\/>/g, "\n")) + "\n"; }).replace(/<[^>]+>/g, "").replace(/&(\w+|#\w+);/g, m => ent(m));
+}
+function xlsx(z: Map<string, () => Buffer>) {
+  const shared = z.has("xl/sharedStrings.xml") ? [...z.get("xl/sharedStrings.xml")!().toString("utf8").matchAll(/<si>(.*?)<\/si>/gs)].map(m => xmlText(m[1].replace(/<rPh.*?<\/rPh>/gs, ""))) : [];
+  const wb = z.get("xl/workbook.xml")!().toString("utf8"), rel = z.get("xl/_rels/workbook.xml.rels")!().toString("utf8"); let out = "";
+  const attr = (t: string, a: string) => new RegExp(`\\b${a}="([^"]*)"`).exec(t)?.[1] ?? "";
+  const target = new Map([...rel.matchAll(/<Relationship [^>]+>/g)].map(m => [attr(m[0], "Id"), attr(m[0], "Target").replace(/^\/?(xl\/)?/, "xl/")]));
+  for (const s of wb.matchAll(/<sheet [^>]+>/g)) {
+    const f = z.get(target.get(attr(s[0], "r:id")) || ""); if (!f) continue;
+    out += `## Foglio ${ent(attr(s[0], "name"))}\n`;
+    for (const r of f().toString("utf8").matchAll(/<row[ >].*?<\/row>/gs)) {
+      const cells: string[] = [];
+      for (const c of r[0].matchAll(/<c ([^>]*?)(?:\/>|>(.*?)<\/c>)/gs)) {
+        const ref = /r="([A-Z]+)/.exec(c[1])?.[1]; if (ref) { let n = 0; for (const ch of ref) n = n * 26 + ch.charCodeAt(0) - 64; while (cells.length < n - 1 && cells.length < 200) cells.push(""); }
+        const v = /<v>(.*?)<\/v>/s.exec(c[2] || "")?.[1] ?? "", t = /t="(\w+)"/.exec(c[1])?.[1];
+        cells.push(t === "s" ? shared[+v] ?? "" : t === "inlineStr" ? xmlText(c[2] || "") : ent(v));
+      }
+      if (cells.some(Boolean)) out += cells.join("\t") + "\n";
+    }
+  }
+  return out;
+}
+const pptx = (z: Map<string, () => Buffer>) => [...z.keys()].filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  .map((k, i) => `## Diapositiva ${i + 1}\n` + z.get(k)!().toString("utf8").replace(/<\/a:p>/g, "\n").replace(/<[^>]+>/g, "")).map(ent).join("\n");
+
+async function pdf(buf: Buffer) {
+  // Nel pacchetto manca la parte che disegna le pagine: per il testo non serve, e l'avviso di pdfjs rovinerebbe lo schermo del terminale.
+  const { warn, log } = console; console.warn = console.log = () => {}; let lib: any; try { lib = await import("pdfjs-dist/legacy/build/pdf.mjs"); } finally { console.warn = warn; console.log = log; }
+  const task = lib.getDocument({ data: new Uint8Array(buf), verbosity: 0, isEvalSupported: false, useSystemFonts: true });
+  const doc = await task.promise; let out = "";
+  try {
+    for (let i = 1; i <= doc.numPages; i++) {
+      const pg = await doc.getPage(i), c = await pg.getTextContent(); let t = "", y: number | undefined;
+      for (const it of c.items) { if (!("str" in it)) continue; if (y !== undefined && Math.abs(it.transform[5] - y) > 3 && !t.endsWith("\n")) t += "\n"; t += it.str; if (it.hasEOL) t += "\n"; y = it.transform[5]; }
+      out += `[pagina ${i}]\n${t.trim()}\n\n`; pg.cleanup();
+    }
+    return { text: out, pages: doc.numPages as number };
+  } finally { await task.destroy(); }
+}
+
+export const IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
+export async function extract(name: string, buf: Buffer): Promise<{ text: string; pages: number; kind: string }> {
+  const ext = path.extname(name).toLowerCase(); let text = "", pages = 0;
+  if (ext === ".pdf") { ({ text, pages } = await pdf(buf)); if (text.replace(/\[pagina \d+\]|\s/g, "").length < 20) throw new Error("questo PDF contiene solo immagini (scansione): non c'è testo da leggere"); }
+  else if (ext === ".docx") text = docx(unzip(buf)); else if (ext === ".xlsx" || ext === ".xlsm") text = xlsx(unzip(buf)); else if (ext === ".pptx") text = pptx(unzip(buf));
+  else {
+    if (buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString("utf16le", 2);
+    else { if (buf.subarray(0, 8000).includes(0)) throw new Error("formato non supportato"); try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { text = new TextDecoder("windows-1252").decode(buf); } }
+    if (ext === ".html" || ext === ".htm") text = htmlText(text);
+  }
+  text = text.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!text) throw new Error("il file non contiene testo");
+  return { text, pages, kind: ext.slice(1) || "txt" };
+}
+export const htmlText = (h: string) => ent(h.replace(/<(script|style|noscript|svg|head|nav|footer)\b.*?<\/\1>/gis, " ").replace(/<h([1-6])[^>]*>/gi, (_, n) => "\n" + "#".repeat(+n) + " ").replace(/<li[^>]*>/gi, "\n- ").replace(/<\/(p|div|h\d|tr|section|article|ul|ol)>|<br[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")).replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+
+// ---- recupero dei brani (BM25, tutto in memoria, nessun modello aggiuntivo) ----
+export interface Chunk { i: number; text: string }
+export function chunk(text: string, size = 900): Chunk[] {
+  const out: Chunk[] = []; let cur = "", page = "";
+  const push = () => { if (cur.trim()) out.push({ i: out.length, text: (page && !cur.startsWith("[pagina") ? page + "\n" : "") + cur.trim() }); cur = ""; };
+  for (const line of text.split("\n").flatMap(l => l.length > size ? l.match(new RegExp(`.{1,${size}}(?:\\s|$)|.{1,${size}}`, "gs"))! : [l])) {
+    if (cur.length + line.length > size || (/^#{1,6} /.test(line) && cur.length > size / 3)) push();
+    cur += line + "\n"; if (/^\[pagina \d+\]$/.test(line)) page = line;
+  }
+  push(); return out;
+}
+const STOP = new Set("il lo la i gli le un uno una di a da in con su per tra fra e o ma se che chi cui non come dove quando quanto quale quali cosa del della dei delle degli dello al alla ai alle agli nel nella nei nelle dal dalla sul sulla è sono ha hanno questo questa mi ti si ci qual era erano sia stato stata essere avere fare fatto puoi dimmi ricordi ricordami detto dicevo prima ancora anche poi piu molto gia solo vorrei the of to and in is a for on what which how are does".split(" "));
+export const terms = (s: string) => (s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) || []).filter(w => !STOP.has(w)).map(w => /\d/.test(w) || w.length < 5 ? w : w.slice(0, Math.max(4, w.length - 2)));
+export function rank(chunks: Chunk[], query: string): { c: Chunk; s: number }[] {
+  const q = [...new Set(terms(query))], tf = chunks.map(c => { const m = new Map<string, number>(); const t = terms(c.text); for (const w of t) m.set(w, (m.get(w) || 0) + 1); return { m, n: t.length }; });
+  const avg = tf.reduce((s, x) => s + x.n, 0) / (tf.length || 1) || 1, df = new Map(q.map(w => [w, tf.filter(x => x.m.has(w)).length]));
+  return chunks.map((c, i) => ({ c, s: q.reduce((s, w) => { const f = tf[i].m.get(w) || 0, d = df.get(w)!; return f ? s + Math.log(1 + (chunks.length - d + 0.5) / (d + 0.5)) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * tf[i].n / avg)) : s; }, 0) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
+}
+const WHOLE = /\b(riassum\w*|riassunto|sintesi|sintetizza\w*|panoramica|di (?:che )?cosa (?:parla|tratta)|summar\w*|overview)\b/i;
+/** Sceglie i brani entro il numero di caratteri dato. Per i riassunti prende campioni distribuiti su tutto il testo. */
+export function pick(text: string, query: string, maxChars: number, skip: Set<number> = new Set()): { ids: number[]; text: string; total: number; sampled: boolean } {
+  const all = chunk(text), left = all.filter(c => !skip.has(c.i)); let order = WHOLE.test(query) ? [] : rank(left, query).map(x => x.c); const sampled = !order.length;
+  if (sampled) { const n = Math.max(1, Math.min(left.length, Math.floor(maxChars / 950))); order = [...new Set(Array.from({ length: n }, (_, k) => left[Math.floor(k * left.length / n)]))].filter(Boolean); }
+  const got: Chunk[] = []; let used = 0;
+  for (const c of order) { if (used + c.text.length > maxChars) { if (got.length) break; } got.push(c); used += c.text.length + 8; }
+  // Pochi brani trovati: aggiunge quelli vicini, che spesso completano il discorso.
+  if (!sampled && got.length < 3) for (const g of [...got]) for (const c of [all[g.i + 1], all[g.i - 1]]) if (c && !skip.has(c.i) && !got.includes(c) && used + c.text.length <= maxChars) { got.push(c); used += c.text.length + 8; }
+  got.sort((a, b) => a.i - b.i);
+  return { ids: got.map(c => c.i), total: all.length, sampled, text: got.map((c, k) => (k && got[k - 1].i !== c.i - 1 ? "[…]\n" : "") + c.text).join("\n") };
+}
+
+const DECL = /^(\s{0,4})(?:export |public |private |protected |internal |static |async |abstract |class |interface |enum |struct |impl |trait |type |def |function |func |fn |sub |module |namespace |CREATE |#{1,4} |(?:const|let|var) \w+ = (?:async )?(?:function|\(|\w+ =>)|\[[\w.-]+\]$|(?:async )?\w+\([^)]*\)[^;=]*\{$)/;
+/**
+ * Lettura mirata di un file lungo: struttura con numeri di riga, più le parti vicine alla domanda.
+ * Un file da 5.000 token ne costa circa 1.500, e il modello può sempre chiedere il resto per riga.
+ */
+export function focus(lines: string[], query: string, max: number): string {
+  const row = (i: number, n = 400) => `${i + 1}: ${lines[i].length > n ? lines[i].slice(0, n) + "…" : lines[i]}`;
+  let decl = lines.flatMap((l, i) => DECL.test(l) ? [i] : []); const size = (a: number[], n: number) => a.reduce((s, i) => s + Math.min(n, lines[i].length) + 6, 0), cap = max * 0.35;
+  if (size(decl, 100) > cap) decl = decl.filter(i => !/^\s/.test(lines[i])); let cut = 0; while (decl.length && size(decl, 80) > cap) { decl.pop(); cut++; }
+  // Blocchi di righe vicine, spezzati dove c'è una riga vuota.
+  const blocks: { a: number; b: number }[] = []; let a = 0, n = 0; for (let i = 0; i < lines.length; i++) { n += Math.min(400, lines[i].length); if (n > 900 || (!lines[i].trim() && n > 400) || i === lines.length - 1) { blocks.push({ a, b: i }); a = i + 1; n = 0; } }
+  const words = (t: string) => t + " " + t.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/_/g, " "), got: number[] = []; let used = size(decl, 80);
+  for (const { c } of rank(blocks.map((b, i) => ({ i, text: words(lines.slice(b.a, b.b + 1).join("\n")) })), words(query))) { const b = blocks[c.i], cost = size(Array.from({ length: b.b - b.a + 1 }, (_, k) => b.a + k), 400); if (used + cost > max) { if (got.length > 1) break; continue; } got.push(c.i); used += cost; }
+  if (!got.length) { if (!decl.length) return ""; got.push(0); } got.sort((x, y) => x - y);
+  return `[file di ${lines.length} righe: struttura e parti più vicine alla domanda. Per leggere altro usa from]\n` + (decl.length ? `Struttura:\n${decl.map(i => row(i, 80)).join("\n")}${cut ? `\n(altre ${cut} voci)` : ""}\n\nParti:\n` : "") + got.map((g, k) => (k && blocks[got[k - 1]].b + 1 !== blocks[g].a ? "[…]\n" : "") + Array.from({ length: blocks[g].b - blocks[g].a + 1 }, (_, i) => row(blocks[g].a + i)).join("\n")).join("\n");
+}

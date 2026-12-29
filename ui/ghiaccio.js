@@ -1,0 +1,10 @@
+// Il paesaggio della pagina vuota: un ghiacciaio a facce piane, disegnato dal codice. Sempre uguale, nessuna immagine da scaricare.
+const NS = "http://www.w3.org/2000/svg"; let fatto;
+export function ghiacciaio() {
+  if (fatto) return fatto.cloneNode(true); let seme = 11; const caso = () => (seme = (seme * 16807) % 2147483647) / 2147483647, W = 1200, H = 300, s = document.createElementNS(NS, "svg"); s.setAttribute("viewBox", `0 0 ${W} ${H}`); s.setAttribute("preserveAspectRatio", "xMidYMax slice"); s.setAttribute("aria-hidden", "true"); s.setAttribute("class", "paesaggio");
+  const faccia = (p, c) => { const e = document.createElementNS(NS, "path"); e.setAttribute("d", "M" + p.map(q => q.map(v => v.toFixed(1)).join(" ")).join("L") + "Z"); e.setAttribute("class", c); s.append(e); };
+  // Tre file di cime: più lontane, più chiare. Ogni cima ha una faccia al sole, una in ombra e la neve in alto.
+  const fila = (k, base, picchi) => { for (const [x, h, l, r] of picchi) { const cima = [x, base - h], cresta = [x + (caso() - .35) * 40, base - h * .42], piede = [x + (caso() - .5) * 50, base], sx = [x - l, base], dx = [x + r, base], m = [x - l * .48, base - h * .47], n = [x + r * .5, base - h * .52]; faccia([cima, m, cresta], `g${k} luce`); faccia([m, sx, piede, cresta], `g${k} luce2`); faccia([cima, cresta, n], `g${k} ombra`); faccia([n, cresta, piede, dx], `g${k} ombra2`);
+    const q = .2, a = (u, v, t) => [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t]; faccia([cima, a(cima, m, .5), a(cima, cresta, .28), a(cima, cresta, .5 + q * .2)], `g${k} neve`); faccia([cima, a(cima, cresta, .5 + q * .2), a(cima, n, .3), a(cima, n, .52)], `g${k} neve2`); } };
+  fila(1, H, [[150, 150, 190, 170], [430, 205, 210, 190], [760, 175, 190, 220], [1060, 190, 200, 190]]); fila(2, H, [[40, 95, 150, 170], [300, 120, 170, 160], [600, 158, 190, 200], [930, 118, 170, 180], [1180, 105, 170, 120]]); fila(3, H, [[170, 58, 170, 180], [470, 74, 180, 170], [800, 66, 170, 190], [1090, 54, 170, 160]]); fatto = s; return s.cloneNode(true);
+}

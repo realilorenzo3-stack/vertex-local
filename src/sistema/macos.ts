@@ -1,0 +1,51 @@
+// Mac con processore Apple. Scritto e provato nelle parti di calcolo su un altro computer: vedi motore/macos/LEGGIMI.md per ciò che va ancora verificato qui.
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Sistema } from "./tipi.ts";
+
+const MB = 2 ** 20, TOTALE = os.totalmem() / MB;
+/** Quanta memoria Apple concede alla scheda: due terzi, tre quarti sui Mac grandi. */
+const tettoMac = (totale: number) => totale * (totale > 36 * 1024 ? .75 : 2 / 3);
+/** MB che il motore può usare. limite: impostato dall'utente con iogpu.wired_limit_mb (0 = quello di Apple: due terzi della memoria, tre quarti sui Mac grandi).
+ *  vmstat: esito di vm_stat. Sotto metà della memoria non si scende: macOS comprime gli altri programmi per fare posto. */
+export function memoriaMac(totale: number, limite: number, vmstat: string): number {
+  const pagina = Number(/page size of (\d+)/.exec(vmstat)?.[1]) || 16384, n = (k: string) => Number(new RegExp(`Pages ${k}:\\s+(\\d+)`).exec(vmstat)?.[1]) || 0;
+  const libera = (n("free") + n("inactive") + n("speculative") + n("purgeable")) * pagina / MB, tetto = limite || tettoMac(totale);
+  return Math.floor(Math.min(tetto, Math.max(libera - 500, totale / 2)));
+}
+/** Memoria per il motore su un Mac usato normalmente: gli altri programmi ne tengono circa 5,5 GB. */
+export const tipicaMac = (totale: number) => Math.floor(Math.min(tettoMac(totale), Math.max(totale / 2, totale - 5500)));
+const leggi = (exe: string, a: string[]) => new Promise<string>(ok => execFile(exe, a, { timeout: 6000, encoding: "utf8" }, (e, o) => ok(e ? "" : o)));
+
+export const macos: Sistema = {
+  nome: "macOS, zsh", shell: "zsh", server: "llama-server", gruppo: true, motoreDa: 5, unificata: true, finestraMax: TOTALE < 12 * 1024 ? 16384 : Infinity,
+  get versione() { try { return "macOS " + /<key>ProductVersion<\/key>\s*<string>([\d.]+)</.exec(fs.readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8"))![1]; } catch { return `macOS (Darwin ${os.release()})`; } },
+  librerie: [],
+  dati: path.join(os.homedir(), "Library", "Application Support", "Vertex"),
+  motore: { files: [["llama-b13718-bin-macos-arm64.tar.gz", "51e7cdb802fd2cf885bee0ef85ae0af97c4d39527b25d0cc19825ac86fbfd852"]], byte: 17924462 },
+  lms: path.join(os.homedir(), ".lmstudio", "bin", "lms"), python: "python3",
+  comando: c => ["/bin/zsh", ["-c", c]],
+  verifica: c => ["/bin/zsh", ["-c", c]],
+  programma: (exe, args) => [exe, args, false],
+  chiudi: pid => { for (const p of [-pid, pid]) try { process.kill(p, "SIGKILL"); return; } catch {} },
+  attivo: (pid, exe) => { try { return path.basename(execFileSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).trim()) === path.basename(exe); } catch { return false; } },
+  // Se si annulla, osascript esce con errore -128.
+  cartella: () => new Promise((ok, no) => execFile("osascript", ["-e", "activate", "-e", 'POSIX path of (choose folder with prompt "Cartella di lavoro per Vertex")'], { encoding: "utf8" }, (e, o, err) => e ? /-128/.test(err) ? ok("") : no(e) : ok(o.trim().replace(/(.)\/$/, "$1")))),
+  appunti: testo => new Promise((ok, no) => { const p = execFile("pbcopy", [], { env: { ...process.env, LC_CTYPE: "UTF-8" } }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
+  apri: url => { spawn("open", [url], { stdio: "ignore", detached: true }).unref(); },
+  estrai: (file, dove) => spawnSync("tar", ["-xf", file, "-C", dove]).status === 0,
+  // Senza tastiera e mouse un Mac va in stop anche a metà di una lettura o di un download, sui portatili dopo pochi minuti. Lo schermo può spegnersi, e chiudendo il coperchio si ferma comunque.
+  sveglio: () => { const p = spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }); p.on("error", () => {}); p.unref(); return () => { p.kill(); }; },
+  scambio: async () => { const v = await leggi("vm_stat", []); return Math.round((Number(/Swapouts:\s+(\d+)/.exec(v)?.[1]) || 0) * (Number(/page size of (\d+)/.exec(v)?.[1]) || 16384) / MB); },
+  capienza: tipicaMac(TOTALE),
+  // Il livello di "pressione termica" di macOS: si legge senza permessi. I gradi invece li vede solo l'amministratore.
+  calore: async () => Number(/(\d+)\s*$/.exec(await leggi("notifyutil", ["-g", "com.apple.system.thermalpressurelevel"]))?.[1]) || 0,
+  scheda: async () => {
+    const [l, v, nome] = await Promise.all([leggi("sysctl", ["-n", "iogpu.wired_limit_mb"]), leggi("vm_stat", []), leggi("sysctl", ["-n", "machdep.cpu.brand_string"])]); if (!v) return; const limite = parseInt(l) || 0;
+    return { nome: nome.trim() || "Mac", totale: Math.floor(limite || tettoMac(TOTALE)), libera: memoriaMac(TOTALE, limite, v) };
+  },
+  // Darwin 22.4 è macOS 13.3: prima il motore ufficiale non si avvia.
+  ostacoli: () => { const [a, b] = os.release().split(".").map(Number); return process.arch !== "arm64" ? ["Serve un Mac con processore Apple (M1 o successivo)."] : a < 22 || a === 22 && b < 4 ? ["Serve macOS 13.3 o successivo: aggiorna il sistema da Impostazioni, Generali."] : []; },
+};

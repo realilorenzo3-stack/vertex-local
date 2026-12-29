@@ -1,0 +1,45 @@
+VERTEX {{VERSIONE}}, versione di prova per Mac
+
+Vertex fa girare modelli di intelligenza artificiale sul tuo Mac: conversazioni, documenti, lavoro sui file. Nessun account, nessun costo. Ciò che scrivi resta sul computer.
+
+
+CHE COSA SERVE
+- Un Mac con processore Apple (M1 o successivo). Con Intel non funziona
+- macOS 13.3 o successivo
+- 8 GB di memoria. Con di più va meglio
+- Spazio libero: il modello consigliato occupa 24 GB
+
+
+COME SI AVVIA
+1. Estrai lo zip e sposta la cartella Vertex dove vuoi.
+2. Apri vertex.command. La prima volta il Mac lo blocca, perché il programma non è ancora firmato: vai in Impostazioni di Sistema, Privacy e sicurezza, scorri in basso e premi "Apri comunque". Fallo solo se hai ricevuto il pacchetto da chi lo sviluppa.
+3. Si apre il browser. Nella pagina Modelli controlla che accanto a "Questo computer" ci sia scritto "Adatto".
+4. Premi Scarica accanto al modello consigliato. Insieme arriva anche il motore. Puoi chiudere: la volta dopo riparte da dov'era.
+5. Torna su Nuova chat e scrivi. Il primo messaggio aspetta che il modello si carichi.
+
+Tieni aperta la finestra del Terminale: è il programma. Chiudendola si chiude Vertex.
+Chi preferisce il terminale può aprire terminale.command.
+
+
+PER ANDARE PIÙ VELOCE
+Prima di caricare un modello chiudi gli altri programmi, soprattutto il browser con molte schede. Con 8 GB di memoria fa molta differenza.
+
+
+A CHE COSA FARE ATTENZIONE
+- È una versione di prova. Su Mac è stata usata solo su un MacBook Air M2 da 8 GB, con Qwen4: 9 token al secondo con questo pacchetto, 15 con l'app (un token è un pezzo di parola).
+- I modelli sono molto compressi e possono sbagliare. Controlla le cose importanti.
+- Se dai a Vertex una cartella, può modificarne i file ed eseguire comandi con i tuoi permessi. Ti chiede conferma prima: leggi che cosa stai per approvare.
+- Va in rete solo per scaricare motore e modelli (GitHub, Hugging Face), per le ricerche se accendi il web, e per le connessioni che aggiungi tu.
+
+
+SE QUALCOSA NON VA
+Pagina Modelli, pulsante "Copia il resoconto", e incollalo a chi ti ha mandato Vertex insieme a due righe su che cosa stavi facendo. Contiene i dati tecnici del Mac. Non contiene le chat, il tuo nome o quello del computer.
+Se la pagina non si apre: apri il Terminale, scrivi cd e uno spazio, trascina qui la cartella Vertex, premi Invio, poi scrivi   node/bin/node bin/vertex.js controlla
+
+
+LICENZA
+Vertex è software libero, con licenza MIT (file LICENSE): puoi usarlo, copiarlo e modificarlo, lasciando il nome dell'autore. È fornito senza garanzie. I programmi e le librerie di altri autori sono elencati in LICENZE.txt. Ogni modello ha la propria licenza.
+
+
+PER TOGLIERLO
+Elimina questa cartella e, per liberare lo spazio di modelli e chat, la cartella Vertex dentro Libreria/Application Support.

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="it" data-tema="{{TEMA}}">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>{{NOME}}</title><link rel="icon" href="/icon.svg"><link rel="preload" href="/caratteri/testo.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="salta" href="#text">Vai alla casella del messaggio</a>
+<aside id="lato" aria-label="Chat e pagine">
+  <div class="marca"><img src="/icon.svg" alt="" width="28" height="28"><b id="nome">{{NOME}}</b><button id="chiudi-lato" class="icona" aria-label="Chiudi il menu"></button></div>
+  <button id="nuova"><span>Nuova chat</span><kbd>Alt N</kbd></button>
+  <div class="cerca"><input id="cerca" type="search" placeholder="Cerca nelle chat" aria-label="Cerca nelle chat"></div>
+  <nav id="chat" aria-label="Chat"></nav>
+  <nav id="pagine" aria-label="Pagine"></nav>
+  <p id="motore" role="status"></p>
+</aside>
+<div id="velo"></div>
+<main>
+  <header id="testa">
+    <button id="menu" class="icona" aria-label="Mostra le chat"></button>
+    <h1 id="titolo" tabindex="0"></h1>
+    <span class="spazio"></span>
+    <button id="modello" class="scelta" aria-haspopup="true"></button>
+    <button id="azioni" class="icona" aria-label="Altre azioni" aria-haspopup="true"></button>
+    <button id="apri-pannello" class="icona" aria-label="Contesto e file"></button>
+  </header>
+  <section id="scena">
+    <div id="filo" tabindex="-1"><div id="messaggi" aria-live="off"></div></div>
+    <div id="piede">
+      <button id="giu" class="icona" hidden aria-label="Vai in fondo"></button>
+      <div id="coda"></div>
+      <div id="casella">
+        <div id="allegati"></div>
+        <textarea id="text" rows="1" aria-label="Messaggio" autocomplete="off"></textarea>
+        <div class="comandi">
+          <button id="allega" class="icona" title="Allega documenti o immagini" aria-label="Allega"></button>
+          <div id="scelte"></div>
+          <span id="costo"></span>
+          <button id="invia" class="tondo" aria-label="Invia"></button>
+        </div>
+        <input id="file" type="file" multiple hidden>
+      </div>
+    </div>
+  </section>
+  <section id="pagina" hidden></section>
+</main>
+<aside id="pannello" aria-label="Contesto e file modificati"></aside>
+<div id="avviso" role="alert"></div>
+<script type="module" src="/app.js"></script>
+</body></html>

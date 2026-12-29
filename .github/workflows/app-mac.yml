@@ -1,0 +1,33 @@
+# Compila il motore per Mac e crea Vertex.app con la sua immagine disco, senza usare il computer di nessuno.
+# Parte solo a mano. I Mac di GitHub hanno una scheda grafica virtuale: le prove del motore si fanno su un Mac vero, con motore/macos/compila.sh.
+name: app per Mac
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      # Senza la parte facoltativa di pdfjs, come nel pacchetto per Windows: Vertex legge solo il testo.
+      - run: npm ci --omit=optional
+      - run: npm test
+      - name: Motore
+        run: |
+          command -v ninja || brew install ninja
+          SENZA_PROVE=1 motore/macos/compila.sh
+          "$HOME/Library/Application Support/Vertex/engine/"vertex-*/llama-server --version
+      - name: App
+        run: motore/macos/app/crea.sh "$RUNNER_TEMP/app"
+      - name: L'app parte
+        run: |
+          A="$RUNNER_TEMP/app/Vertex.app/Contents/Resources"; VERTEX_DATA="$RUNNER_TEMP/dati" "$A/node/node" "$A/vertex/bin/vertex.js" server & sleep 5
+          curl -sf http://127.0.0.1:47800/api/state | grep -q '"engineReady":true'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vertex-mac
+          path: ${{ runner.temp }}/app/*.dmg
+          retention-days: 14

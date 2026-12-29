@@ -1,0 +1,2178 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.h b/ggml/src/ggml-metal/ggml-metal-context.h
+index b538b1a..91775cd 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.h
++++ b/ggml/src/ggml-metal/ggml-metal-context.h
+@@ -15,6 +15,11 @@ typedef struct ggml_metal * ggml_metal_t;
+ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev);
+ void ggml_metal_free(ggml_metal_t ctx);
+ 
++// Vertex: vedi moe_cache_awake
++void * ggml_metal_awake_init(ggml_metal_device_t dev);
++void   ggml_metal_awake_run (void * p);
++void   ggml_metal_awake_free(void * p);
++
+ const char * ggml_metal_get_name(ggml_metal_t ctx);
+ 
+ void ggml_metal_synchronize(ggml_metal_t ctx);
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index b350677..accd262 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -849,3 +849,56 @@ bool ggml_metal_supports_family(ggml_metal_t ctx, int family) {
+ void ggml_metal_capture_next_compute(ggml_metal_t ctx) {
+     ctx->capture_compute = 1;
+ }
++
++// Vertex: un lavoro minuscolo su una coda propria, per non far scendere la frequenza della scheda (vedi moe_cache_awake)
++struct ggml_metal_awake {
++    id<MTLCommandQueue>         queue;
++    id<MTLComputePipelineState> pipeline;
++    id<MTLBuffer>               buffer;
++};
++
++void ggml_metal_awake_free(void * p) {
++    struct ggml_metal_awake * a = p;
++    if (a) {
++        [a->buffer release];
++        [a->pipeline release];
++        [a->queue release];
++        free(a);
++    }
++}
++
++void * ggml_metal_awake_init(ggml_metal_device_t dev) {
++    @autoreleasepool {
++        id<MTLDevice> device = ggml_metal_device_get_obj(dev);
++        struct ggml_metal_awake * a = calloc(1, sizeof(struct ggml_metal_awake));
++        id<MTLLibrary>  lib = [device newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; kernel void awake(device float * a [[buffer(0)]], constant uint & n [[buffer(1)]], uint i [[thread_position_in_grid]]) { float x = a[i]; for (uint j = 0; j < n; ++j) x = fma(x, 0.5f, 0.5f); a[i] = x; }" options:nil error:nil];
++        id<MTLFunction> fn  = [lib newFunctionWithName:@"awake"];
++        a->pipeline = fn ? [device newComputePipelineStateWithFunction:fn error:nil] : nil;
++        a->queue    = [device newCommandQueue];
++        a->buffer   = [device newBufferWithLength:256 options:MTLResourceStorageModeShared];
++        [fn release];
++        [lib release];
++        if (a->pipeline == nil || a->queue == nil || a->buffer == nil) {
++            ggml_metal_awake_free(a);
++            return NULL;
++        }
++        return a;
++    }
++}
++
++// torna quando la scheda ha finito
++void ggml_metal_awake_run(void * p) {
++    @autoreleasepool {
++        struct ggml_metal_awake * a = p;
++        const uint32_t giri = 100000; // circa 4 ms: con lavori piu' corti il processore si sveglia di continuo e consuma 2 W in piu'
++        id<MTLCommandBuffer>         cb = [a->queue commandBuffer];
++        id<MTLComputeCommandEncoder> en = [cb computeCommandEncoder];
++        [en setComputePipelineState:a->pipeline];
++        [en setBuffer:a->buffer offset:0 atIndex:0];
++        [en setBytes:&giri length:sizeof(giri) atIndex:1];
++        [en dispatchThreads:MTLSizeMake(32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
++        [en endEncoding];
++        [cb commit];
++        [cb waitUntilCompleted];
++    }
++}
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index bc07848..43418ce 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -813,6 +813,21 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net(
+     return res;
+ }
+ 
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_out_prod(ggml_metal_library_t lib, const ggml_tensor * op) {
++    const bool c4 = op->ne[0] % 4 == 0; // righe a gruppi di 4 valori
++
++    const char * name = c4 ? "kernel_out_prod_f32_4" : "kernel_out_prod_f32";
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, name, name, nullptr);
++    }
++
++    res.c4 = c4;
++
++    return res;
++}
++
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri(ggml_metal_library_t lib, const ggml_tensor * op) {
+     char base[256];
+     char name[256];
+@@ -1214,6 +1229,11 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+             {
+                 nsg = N_SG_Q4_K;
+                 nr0 = N_R0_Q4_K;
++                // Vertex: righe di 1 o 2 blocchi, piu' gruppi di righe per simdgroup
++                if (ne00 == 256 || ne00 == 512) {
++                    suffix = ne00 == 256 ? "_rg4" : "_rg2";
++                    nr0 *= ne00 == 256 ? 4 : 2;
++                }
+             } break;
+         case GGML_TYPE_Q5_K:
+             {
+@@ -2095,6 +2115,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+ 
+     // do bounds checks for the mask?
+     const bool bc_mask = op->src[3] && (op->src[3]->ne[1] % 8 != 0);
++    const bool has_ibias = op->src[6] != nullptr;
+ 
+     snprintf(base, 256, "kernel_%s_%s_dk%d_dv%d",
+             "flash_attn_ext",
+@@ -2102,7 +2123,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+             dk,
+             dv);
+ 
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d%s",
+             base,
+             has_mask,
+             has_sinks,
+@@ -2112,12 +2133,14 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+             bc_mask,
+             ns10,
+             ns20,
+-            nsg);
++            nsg,
++            has_ibias ? "_ibias" : "");
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
+ 
++        ggml_metal_cv_set_bool(cv, has_ibias, FC_FLASH_ATTN_EXT + 5);
+         ggml_metal_cv_set_bool(cv, has_mask,  FC_FLASH_ATTN_EXT + 0);
+         ggml_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT + 1);
+         ggml_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT + 2);
+@@ -2219,7 +2242,9 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+             dv,
+             qne_suffix);
+ 
+-    snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d",
++    const bool has_ibias = op->src[6] != nullptr;
++
++    snprintf(name, 256, "%s_mask=%d_sink=%d_bias=%d_scap=%d_kvpad=%d_sparse=%d_rows=%d_ns10=%d_ns20=%d_nsg=%d_nwg=%d%s",
+             base,
+             has_mask,
+             has_sinks,
+@@ -2230,12 +2255,13 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_v
+             has_rows,
+             ns10,
+             ns20,
+-            nsg, nwg);
++            nsg, nwg, has_ibias ? "_ibias" : "");
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+         ggml_metal_cv_t cv = ggml_metal_cv_init();
+ 
++        ggml_metal_cv_set_bool(cv, has_ibias, FC_FLASH_ATTN_EXT_VEC + 7);
+         ggml_metal_cv_set_bool(cv, has_mask,  FC_FLASH_ATTN_EXT_VEC + 0);
+         ggml_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_VEC + 1);
+         ggml_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_VEC + 2);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index f48867d..4d5aeca 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -137,6 +137,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_ssm_scan_
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_rwkv              (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_gated_delta_net   (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri         (ggml_metal_library_t lib, const struct ggml_tensor * op);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_out_prod          (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nxpsg, int r1ptg);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index b2fc841..769c047 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1878,7 +1878,8 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+         case GGML_OP_ROLL:
+             return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous(op->src[0]);
+         case GGML_OP_FLASH_ATTN_EXT:
+-            if (ggml_flash_attn_ext_has_bias(op)) {
++            // Vertex: posizioni relative (Inkling), solo a indici e senza liste di righe
++            if (ggml_flash_attn_ext_has_bias(op) && (!ggml_flash_attn_ext_bias_is_indexed(op) || op->src[5] != NULL || op->src[3] == NULL)) {
+                 return false;
+             }
+             // K/V row lists (ggml_flash_attn_ext_rows): one list of cache rows per q slice
+@@ -2055,6 +2056,10 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32 && op->src[2]->ne[0] % 32 == 0;
+         case GGML_OP_SOLVE_TRI:
+             return has_simdgroup_reduction && op->src[0]->type == GGML_TYPE_F32;
++        case GGML_OP_OUT_PROD:
++            return op->type == GGML_TYPE_F32 && op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
++                op->src[0]->nb[0] == sizeof(float) && op->nb[0] == sizeof(float) &&
++                (op->ne[0] % 4 != 0 || (op->src[0]->nb[1] % 16 == 0 && op->nb[1] % 16 == 0));
+         case GGML_OP_MUL_MAT:
+             if (op->type != GGML_TYPE_F32) { // the kernels write an F32 result
+                 return false;
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 3a2ec41..9372fa5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -493,6 +493,8 @@ typedef struct {
+     float    m1;
+     int32_t  n_head_log2;
+     float    logit_softcap;
++    int32_t  ne60; // Vertex: valori per riga della tabella delle posizioni relative
++    int32_t  ne70; // Vertex: colonne dei suoi indici
+ } ggml_metal_kargs_flash_attn_ext;
+ 
+ typedef struct {
+@@ -529,6 +531,8 @@ typedef struct {
+     int32_t  n_head_log2;
+     float    logit_softcap;
+     int32_t  n_kv_max_padded;
++    int32_t  ne60; // Vertex: come sopra
++    int32_t  ne70;
+ } ggml_metal_kargs_flash_attn_ext_vec;
+ 
+ typedef struct {
+@@ -1104,6 +1108,24 @@ typedef struct {
+     uint64_t nb3;
+ } ggml_metal_kargs_solve_tri;
+ 
++// Vertex
++typedef struct {
++    int32_t  ne01;
++    int32_t  r2; // quante volte di seguito si usa ogni blocco di src0, come in ggml_mul_mat
++    int32_t  r3;
++    uint64_t nb01;
++    uint64_t nb02;
++    uint64_t nb03;
++    uint64_t nb10;
++    uint64_t nb11;
++    uint64_t nb12;
++    uint64_t nb13;
++    int32_t  ne0;
++    uint64_t nb1;
++    uint64_t nb2;
++    uint64_t nb3;
++} ggml_metal_kargs_out_prod;
++
+ typedef struct {
+     int32_t  ne00t;
+     int32_t  ne00;
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 6cd2419..c6c4297 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -381,6 +381,10 @@ static int ggml_metal_op_encode_impl(ggml_metal_op_t ctx, int idx) {
+             {
+                 n_fuse = ggml_metal_op_gated_delta_net(ctx, idx);
+             } break;
++        case GGML_OP_OUT_PROD:
++            {
++                n_fuse = ggml_metal_op_out_prod(ctx, idx);
++            } break;
+         case GGML_OP_SOLVE_TRI:
+             {
+                 n_fuse = ggml_metal_op_solve_tri(ctx, idx);
+@@ -2206,6 +2210,53 @@ int ggml_metal_op_gated_delta_net(ggml_metal_op_t ctx, int idx) {
+     return n_fuse;
+ }
+ 
++// Vertex: dst[i, j] = somma su k di src0[i, k]*src1[j, k], con src0 a righe continue e src1 disposto comunque
++int ggml_metal_op_out_prod(ggml_metal_op_t ctx, int idx) {
++    ggml_tensor * op = ctx->node(idx);
++
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
++    GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
++    GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb,  op,         nb);
++
++    auto pipeline = ggml_metal_library_get_pipeline_out_prod(lib, op);
++
++    const int32_t n0 = pipeline.c4 ? ne0/4 : ne0;
++
++    ggml_metal_kargs_out_prod args = {
++        /*.ne01 =*/ ne01,
++        /*.r2   =*/ ne2/ne02,
++        /*.r3   =*/ ne3/ne03,
++        /*.nb01 =*/ nb01,
++        /*.nb02 =*/ nb02,
++        /*.nb03 =*/ nb03,
++        /*.nb10 =*/ nb10,
++        /*.nb11 =*/ nb11,
++        /*.nb12 =*/ nb12,
++        /*.nb13 =*/ nb13,
++        /*.ne0  =*/ n0,
++        /*.nb1  =*/ nb1,
++        /*.nb2  =*/ nb2,
++        /*.nb3  =*/ nb3,
++    };
++
++    const int nth = std::min(std::min(ggml_metal_pipeline_max_theads_per_threadgroup(pipeline), 256), n0);
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, ne1, ne2, ne3, nth, 1, 1);
++
++    return 1;
++}
++
+ int ggml_metal_op_solve_tri(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -3338,6 +3389,11 @@ static bool ggml_metal_op_flash_attn_ext_use_tensor(const ggml_tensor * op, bool
+         return false;
+     }
+ 
++    // Vertex: le posizioni relative ci sono solo negli altri due nuclei
++    if (op->src[6] != nullptr) {
++        return false;
++    }
++
+     const int64_t ne01 = op->src[0]->ne[1];
+     const int64_t ne02 = op->src[0]->ne[2];
+     const int64_t ne03 = op->src[0]->ne[3];
+@@ -3802,6 +3858,11 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_buffer_id bid_src3 = has_mask  ? ggml_metal_get_buffer_id(op->src[3]) : bid_src0;
+     ggml_metal_buffer_id bid_src4 = has_sinks ? ggml_metal_get_buffer_id(op->src[4]) : bid_src0;
+ 
++    // Vertex: posizioni relative, vedi ggml_flash_attn_ext_set_bias
++    const bool has_ibias = op->src[6] != NULL;
++    ggml_metal_buffer_id bid_src6 = has_ibias ? ggml_metal_get_buffer_id(op->src[6]) : bid_src0;
++    ggml_metal_buffer_id bid_src7 = has_ibias ? ggml_metal_get_buffer_id(op->src[7]) : bid_src0;
++
+     ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(op);
+ 
+     ggml_metal_buffer_id bid_pad = bid_dst;
+@@ -4241,6 +4302,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.m1            =*/ m1,
+             /*.n_head_log2   =*/ n_head_log2,
+             /*.logit_softcap =*/ logit_softcap,
++            /*.ne60          =*/ has_ibias ? (int32_t) op->src[6]->ne[0] : 0,
++            /*.ne70          =*/ has_ibias ? (int32_t) op->src[7]->ne[0] : 0,
+         };
+ 
+         auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, kv_type, ns10, ns20);
+@@ -4255,6 +4318,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_pad,  6);
+         ggml_metal_encoder_set_buffer  (enc, bid_blk,  7);
+         ggml_metal_encoder_set_buffer  (enc, bid_dst,  8);
++        ggml_metal_encoder_set_buffer  (enc, bid_src6, 9);
++        ggml_metal_encoder_set_buffer  (enc, bid_src7, 10);
+ 
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+ 
+@@ -4457,6 +4522,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.n_head_log2   =*/ n_head_log2,
+             /*.logit_softcap =*/ logit_softcap,
+             /*.n_kv_max_padded =*/ n_kv_max_padded,
++            /*.ne60          =*/ has_ibias ? (int32_t) op->src[6]->ne[0] : 0,
++            /*.ne70          =*/ has_ibias ? (int32_t) op->src[7]->ne[0] : 0,
+         };
+ 
+         auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_vec(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, use_sparse, has_rows, nqptg, cfg.NE, nsg, nwg, kv_type, ns10, ns20);
+@@ -4471,6 +4538,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_src3, 4);
+         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
+         ggml_metal_encoder_set_buffer  (enc, use_sparse ? bid_idx : (has_rows ? ggml_metal_get_buffer_id(kv_rows) : bid_src0), 8);
++        ggml_metal_encoder_set_buffer  (enc, bid_src6, 9);
++        ggml_metal_encoder_set_buffer  (enc, bid_src7, 10);
+ 
+         const size_t smem = fa_vec_smem(nsg, nqptg);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.h b/ggml/src/ggml-metal/ggml-metal-ops.h
+index 2330bff..f15764e 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.h
++++ b/ggml/src/ggml-metal/ggml-metal-ops.h
+@@ -76,6 +76,7 @@ int ggml_metal_op_ssm_scan          (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_rwkv              (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_gated_delta_net   (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_solve_tri         (ggml_metal_op_t ctx, int idx);
++int ggml_metal_op_out_prod          (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_set               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_cpy               (ggml_metal_op_t ctx, int idx);
+ int ggml_metal_op_pool_1d           (ggml_metal_op_t ctx, int idx);
+diff --git a/ggml/src/ggml-metal/ggml-metal.cpp b/ggml/src/ggml-metal/ggml-metal.cpp
+index bcd70c7..46690c5 100644
+--- a/ggml/src/ggml-metal/ggml-metal.cpp
++++ b/ggml/src/ggml-metal/ggml-metal.cpp
+@@ -1017,7 +1017,20 @@ static void ggml_backend_metal_fusion_set_enabled(ggml_backend_fusion_t finfo, b
+     ggml_metal_fusion_info_set_enabled((struct ggml_metal_fusion_info *) finfo, enabled);
+ }
+ 
++static void * ggml_backend_metal_awake_init(ggml_backend_dev_t dev) {
++    return ggml_metal_awake_init((ggml_metal_device_t) dev->context);
++}
++
+ static void * ggml_backend_metal_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "vertex_awake_init") == 0) {
++        return (void *)ggml_backend_metal_awake_init;
++    }
++    if (strcmp(name, "vertex_awake_run") == 0) {
++        return (void *)ggml_metal_awake_run;
++    }
++    if (strcmp(name, "vertex_awake_free") == 0) {
++        return (void *)ggml_metal_awake_free;
++    }
+     if (strcmp(name, "ggml_backend_get_features") == 0) {
+         return (void *)ggml_backend_metal_get_features;
+     }
+diff --git a/ggml/src/ggml-metal/kernels/fa_common.metal b/ggml/src/ggml-metal/kernels/fa_common.metal
+index 3a2d539..210fa8c 100644
+--- a/ggml/src/ggml-metal/kernels/fa_common.metal
++++ b/ggml/src/ggml-metal/kernels/fa_common.metal
+@@ -3,6 +3,7 @@ constant bool FC_flash_attn_ext_has_sinks [[function_constant(FC_FLASH_ATTN_EXT
+ constant bool FC_flash_attn_ext_has_bias  [[function_constant(FC_FLASH_ATTN_EXT + 2)]];
+ constant bool FC_flash_attn_ext_has_scap  [[function_constant(FC_FLASH_ATTN_EXT + 3)]];
+ constant bool FC_flash_attn_ext_has_kvpad [[function_constant(FC_FLASH_ATTN_EXT + 4)]];
++constant bool FC_flash_attn_ext_has_ibias [[function_constant(FC_FLASH_ATTN_EXT + 5)]]; // Vertex: posizioni relative, vedi ggml_flash_attn_ext_set_bias
+ 
+ constant bool FC_flash_attn_ext_bc_mask [[function_constant(FC_FLASH_ATTN_EXT + 10)]];
+ 
+@@ -43,6 +44,8 @@ void kernel_flash_attn_ext_impl(
+         device const char * pad,
+         device const char * blk,
+         device       char * dst,
++        device const float   * ibias,
++        device const int32_t * ibidx,
+         threadgroup  half * shmem_f16,
+         uint3   tgpig,
+         ushort  tiisg,
+@@ -123,6 +126,19 @@ void kernel_flash_attn_ext_impl(
+         pm2[jj] = (device const half2 *) ((device const char *) mask + (iq1 + j)*args.nb31 + (iq2%args.ne32)*args.nb32 + (iq3%args.ne33)*args.nb33);
+     }
+ 
++    // Vertex: righe della tabella delle posizioni e dei suoi indici, per parola. Le parole di riempimento usano l'ultima vera.
++    device const float   * pb[NQ];
++    device const int32_t * pi[NQ];
++
++    if (FC_flash_attn_ext_has_ibias) {
++        FOR_UNROLL (short jj = 0; jj < NQ; ++jj) {
++            const int64_t iq = (int64_t) iq3*args.ne01 + min((int32_t) (iq1 + jj*NSG + sgitg), args.ne01 - 1);
++
++            pb[jj] = ibias + (iq*args.ne02 + iq2)*args.ne60;
++            pi[jj] = ibidx + iq*args.ne70;
++        }
++    }
++
+     {
+         const int32_t nblk1 = ((args.ne01 + Q - 1)/Q);
+         const int32_t nblk0 = ((args.ne11 + C - 1)/C);
+@@ -435,6 +451,12 @@ void kernel_flash_attn_ext_impl(
+                     }
+                 }
+ 
++                if (FC_flash_attn_ext_has_ibias) {
++                    const int32_t c = ic0*C + 2*tiisg;
++
++                    s2 += float2(pb[jj][pi[jj][min(c, args.ne70 - 1)]], pb[jj][pi[jj][min(c + 1, args.ne70 - 1)]]);
++                }
++
+                 M[jj] = simd_max(max(M[jj], max(s2[0], s2[1])));
+ 
+                 const float  ms  = exp(m  - M[jj]);
+@@ -686,12 +708,14 @@ kernel void kernel_flash_attn_ext(
+         device const char * pad,
+         device const char * blk,
+         device       char * dst,
++        device const float   * ibias,
++        device const int32_t * ibidx,
+         threadgroup  half * shmem_f16 [[threadgroup(0)]],
+         uint3   tgpig[[threadgroup_position_in_grid]],
+         ushort  tiisg[[thread_index_in_simdgroup]],
+         ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+ #define FWD_TMPL q_t, k_t, v_t, qk_t, s_t, o_t, kd4x4_t, nl_k, deq_k, vd4x4_t, nl_v, deq_v, DK, DV, Q, C
+-#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, shmem_f16, tgpig, tiisg, sgitg
++#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, ibias, ibidx, shmem_f16, tgpig, tiisg, sgitg
+     switch (FC_flash_attn_ext_nsg) {
+       // note: disabled cases to reduce library load time
+       //case 1: kernel_flash_attn_ext_impl<FWD_TMPL, 1>(FWD_ARGS); break;
+diff --git a/ggml/src/ggml-metal/kernels/fa_vec_common.metal b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
+index a47d0f9..d5ecd21 100644
+--- a/ggml/src/ggml-metal/kernels/fa_vec_common.metal
++++ b/ggml/src/ggml-metal/kernels/fa_vec_common.metal
+@@ -14,6 +14,7 @@ constant int32_t FC_flash_attn_ext_vec_nsg  [[function_constant(FC_FLASH_ATTN_EX
+ constant int32_t FC_flash_attn_ext_vec_nwg  [[function_constant(FC_FLASH_ATTN_EXT_VEC + 23)]];
+ constant bool    FC_flash_attn_ext_vec_has_sparse [[function_constant(FC_FLASH_ATTN_EXT_VEC + 5)]];
+ constant bool    FC_flash_attn_ext_vec_has_rows   [[function_constant(FC_FLASH_ATTN_EXT_VEC + 6)]];
++constant bool    FC_flash_attn_ext_vec_has_ibias  [[function_constant(FC_FLASH_ATTN_EXT_VEC + 7)]]; // Vertex: posizioni relative
+ 
+ template<typename T, typename block_q, void (*deq_t4)(device const block_q *, short, thread T &)>
+ struct fa_vec_dequant {
+@@ -60,6 +61,8 @@ kernel void kernel_flash_attn_ext_vec(
+         device const char * pad,
+         device       char * dst,
+         device const char * idx,
++        device const float   * ibias,
++        device const int32_t * ibidx,
+         threadgroup  half * shmem_f16 [[threadgroup(0)]],
+         uint3   tgpig[[threadgroup_position_in_grid]],
+         ushort  tiisg[[thread_index_in_simdgroup]],
+@@ -450,6 +453,13 @@ kernel void kernel_flash_attn_ext_vec(
+ 
+                         ss[qq*C + NE*tx + ty] = mqk[qq][tx];
+                     }
++
++                    if (FC_flash_attn_ext_vec_has_ibias) {
++                        const int64_t iq = (int64_t) iq3*args.ne01 + min((int32_t) (iq1*Q + qq), args.ne01 - 1);
++                        const int32_t c  = FC_flash_attn_ext_vec_has_sparse ? max(0, spidx[NE*tx + ty]) : min(ic0*C + NE*tx + ty, args.ne70 - 1);
++
++                        ss[qq*C + NE*tx + ty] += ibias[(iq*args.ne02 + iq2)*args.ne60 + ibidx[iq*args.ne70 + c]];
++                    }
+                 }
+             }
+ 
+diff --git a/ggml/src/ggml-metal/kernels/misc.metal b/ggml/src/ggml-metal/kernels/misc.metal
+index 8687a22..20f8e0b 100644
+--- a/ggml/src/ggml-metal/kernels/misc.metal
++++ b/ggml/src/ggml-metal/kernels/misc.metal
+@@ -1008,3 +1008,37 @@ typedef decltype(kernel_top_k_mask<float>) kernel_top_k_mask_f_t;
+ 
+ template [[host_name("kernel_top_k_mask_f16")]] kernel kernel_top_k_mask_h_t kernel_top_k_mask<half>;
+ template [[host_name("kernel_top_k_mask_f32")]] kernel kernel_top_k_mask_f_t kernel_top_k_mask<float>;
++
++// Vertex: ggml_out_prod. T raggruppa i valori di una riga, le righe si dividono tra i fili di un gruppo.
++template<typename T>
++kernel void kernel_out_prod(
++        constant ggml_metal_kargs_out_prod & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3   tgpig[[threadgroup_position_in_grid]],
++        ushort  tpitg[[thread_index_in_threadgroup]],
++        ushort3   ntg[[threads_per_threadgroup]]) {
++    const int i1 = tgpig.x;
++    const int i2 = tgpig.y;
++    const int i3 = tgpig.z;
++
++    device const char * a = src0 + (i2/args.r2)*args.nb02 + (i3/args.r3)*args.nb03;
++    device const char * b = src1 + i1*args.nb10 + i2*args.nb12 + i3*args.nb13;
++    device       T    * d = (device T *) (dst + i1*args.nb1 + i2*args.nb2 + i3*args.nb3);
++
++    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg.x) {
++        T sum = 0.0f;
++
++        for (int k = 0; k < args.ne01; ++k) {
++            sum += ((device const T *) (a + k*args.nb01))[i0]*(*(device const float *) (b + k*args.nb11));
++        }
++
++        d[i0] = sum;
++    }
++}
++
++typedef decltype(kernel_out_prod<float>) kernel_out_prod_t;
++
++template [[host_name("kernel_out_prod_f32")]]   kernel kernel_out_prod_t kernel_out_prod<float>;
++template [[host_name("kernel_out_prod_f32_4")]] kernel kernel_out_prod_t kernel_out_prod<float4>;
+diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
+index 9f938fd..3b8649c 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mv.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
+@@ -1748,6 +1748,147 @@ kernel void kernel_mul_mv_q4_K_f32(
+     kernel_mul_mv_q4_K_f32_impl<N_R0_Q4_K, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
+ }
+ 
++// Vertex: con righe di 1 o 2 blocchi il nucleo sopra lascia ferme 3 corsie su 4, o meta'. Qui le 32 corsie si dividono in RG gruppi,
++// ognuno con le sue righe. Stessi conti nello stesso ordine: su righe di 256 il risultato e' identico, 3 volte piu' veloce (M2).
++template<int nr0, short RG, typename args_t>
++void kernel_mul_mv_q4_K_f32_rg_impl(
++        args_t args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        threadgroup  char * shmem,
++        uint3  tgpig,
++        ushort tiisg,
++        ushort sgitg) {
++    const short NSG = FC_mul_mv_nsg;
++
++    constexpr uint16_t kmask1 = 0x3f3f;
++    constexpr uint16_t kmask2 = 0x0f0f;
++    constexpr uint16_t kmask3 = 0xc0c0;
++
++    const short rg = tiisg/(32/RG);     // gruppo di righe di questa corsia
++    const short ix = (tiisg/8)%(4/RG);  // blocco
++    const short it = tiisg%8;  // 0...7
++    const short iq = it/4;     // 0 or 1
++    const short ir = it%4;     // 0...3
++
++    const int nb = args.ne00/QK_K;
++
++    const int r0 = tgpig.x;
++    const int r1 = tgpig.y;
++    const int im = tgpig.z;
++
++    const int first_row = ((r0 * NSG + sgitg) * RG + rg) * nr0;
++
++    const uint i12 = im%FC_mul_mv_ne12;
++    const uint i13 = im/FC_mul_mv_ne12;
++
++    const uint64_t offset0 = first_row*args.nb01 + (i12/FC_mul_mv_r2)*args.nb02 + (i13/FC_mul_mv_r3)*args.nb03;
++    const uint64_t offset1 =        r1*args.nb11 + (i12        )*args.nb12 + (i13        )*args.nb13;
++
++    device const block_q4_K * x = (device const block_q4_K *) (src0 + offset0);
++    device const float      * y = (device const float      *) (src1 + offset1);
++
++    float yl[16];
++    float yh[16];
++
++    float sumf[nr0]={0.f};
++
++    device const float * y4 = y + ix * QK_K + 64 * iq + 8 * ir;
++
++    uint16_t sc16[4];
++    thread const uint8_t * sc8 = (thread const uint8_t *)sc16;
++
++    for (int ib = ix; ib < nb; ib += 4/RG) {
++        float4 sumy = {0.f, 0.f, 0.f, 0.f};
++
++        for (short i = 0; i < 8; ++i) {
++            yl[i+0] = y4[i+  0]; sumy[0] += yl[i+0];
++            yl[i+8] = y4[i+ 32]; sumy[1] += yl[i+8];
++            yh[i+0] = y4[i+128]; sumy[2] += yh[i+0];
++            yh[i+8] = y4[i+160]; sumy[3] += yh[i+8];
++        }
++
++        device const uint16_t * sc = (device const uint16_t *)x[ib].scales + iq;
++        device const uint16_t * q1 = (device const uint16_t *)x[ib].qs + 16 * iq + 4 * ir;
++        device const half     * dh = &x[ib].d;
++
++        for (short row = 0; row < nr0; row++) {
++            sc16[0] = sc[0] & kmask1;
++            sc16[1] = sc[2] & kmask1;
++            sc16[2] = ((sc[4] >> 0) & kmask2) | ((sc[0] & kmask3) >> 2);
++            sc16[3] = ((sc[4] >> 4) & kmask2) | ((sc[2] & kmask3) >> 2);
++
++            device const uint16_t * q2 = q1 + 32;
++
++            float4 acc1 = {0.f, 0.f, 0.f, 0.f};
++            float4 acc2 = {0.f, 0.f, 0.f, 0.f};
++
++            FOR_UNROLL (short i = 0; i < 4; ++i) {
++                acc1[0] += yl[2*i + 0] * (q1[i] & 0x000F);
++                acc1[1] += yl[2*i + 1] * (q1[i] & 0x0F00);
++                acc1[2] += yl[2*i + 8] * (q1[i] & 0x00F0);
++                acc1[3] += yl[2*i + 9] * (q1[i] & 0xF000);
++                acc2[0] += yh[2*i + 0] * (q2[i] & 0x000F);
++                acc2[1] += yh[2*i + 1] * (q2[i] & 0x0F00);
++                acc2[2] += yh[2*i + 8] * (q2[i] & 0x00F0);
++                acc2[3] += yh[2*i + 9] * (q2[i] & 0xF000);
++            }
++
++            sumf[row] += dh[0] * ((acc1[0] + 1.f/256.f * acc1[1]) * sc8[0] +
++                                  (acc1[2] + 1.f/256.f * acc1[3]) * sc8[1] * 1.f/16.f +
++                                  (acc2[0] + 1.f/256.f * acc2[1]) * sc8[4] +
++                                  (acc2[2] + 1.f/256.f * acc2[3]) * sc8[5] * 1.f/16.f) -
++                         dh[1] * (sumy[0] * sc8[2] + sumy[1] * sc8[3] + sumy[2] * sc8[6] + sumy[3] * sc8[7]);
++
++            q1 += args.nb01/2;
++            sc += args.nb01/2;
++            dh += args.nb01/2;
++        }
++
++        y4 += (4/RG) * QK_K;
++    }
++
++    device float * dst_f32 = (device float *) dst + (int64_t)im*args.ne0*args.ne1 + (int64_t)r1*args.ne0;
++
++    for (int row = 0; row < nr0 && first_row + row < args.ne0; ++row) {
++        // somma sulle 32/RG corsie del gruppo
++        float sum = sumf[row];
++        FOR_UNROLL (ushort b = 1; b < 32/RG; b *= 2) {
++            sum += simd_shuffle_xor(sum, b);
++        }
++        if (tiisg % (32/RG) == 0) {
++            dst_f32[first_row + row] = sum;
++        }
++    }
++}
++
++[[host_name("kernel_mul_mv_q4_K_f32_rg4")]]
++kernel void kernel_mul_mv_q4_K_f32_rg4(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
++    kernel_mul_mv_q4_K_f32_rg_impl<N_R0_Q4_K, 4, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++}
++
++[[host_name("kernel_mul_mv_q4_K_f32_rg2")]]
++kernel void kernel_mul_mv_q4_K_f32_rg2(
++        constant ggml_metal_kargs_mul_mv & args,
++        device const char * src0,
++        device const char * src1,
++        device       char * dst,
++        uint3  tgpig[[threadgroup_position_in_grid]],
++        ushort tiisg[[thread_index_in_simdgroup]],
++        ushort sgitg[[simdgroup_index_in_threadgroup]]) {
++
++    kernel_mul_mv_q4_K_f32_rg_impl<N_R0_Q4_K, 2, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, nullptr, tgpig, tiisg, sgitg);
++}
++
+ template<int nr0, short RG, typename args_t>
+ void kernel_mul_mv_q5_K_f32_rg_impl(
+         args_t args,
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index d24aa1a..feb46b6 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -23,6 +23,10 @@
+ #include <string>
+ #include <unordered_map>
+ 
++#if defined(__APPLE__)
++#include <fcntl.h>
++#endif
++
+ //
+ // llama_context
+ //
+@@ -2668,7 +2672,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+     llama_memory_context_ptr mctx;
+ 
+     while (true) {
+-        mctx = memory->init_batch(*balloc, cparams.n_ubatch, embd_all);
++        mctx = memory->init_batch(*balloc, moe_cache && cparams.causal_attn && !balloc->has_spans() ? moe_cache->split_size(n_tokens_all, cparams.n_ubatch) : cparams.n_ubatch, embd_all);
+         if (!mctx) {
+             return -2;
+         }
+@@ -4468,8 +4472,20 @@ bool llama_context::state_save_file(const char * filepath, const llama_token * t
+     return true;
+ }
+ 
++// Vertex: a saved chat takes hundreds of MB. Through the file cache it would push the other apps into the swap.
++static void file_nocache(const llama_file & file) {
++#if defined(__APPLE__) && defined(F_GLOBAL_NOCACHE)
++    if (!getenv("VERTEX_COPIE_CACHE")) {
++        fcntl(file.file_id(), F_GLOBAL_NOCACHE, 1); // for the whole file: the server reopens it to add the checkpoints
++    }
++#else
++    (void) file;
++#endif
++}
++
+ size_t llama_context::state_seq_load_file(llama_seq_id seq_id, const char * filepath, llama_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
+     llama_file file(filepath, "rb");
++    file_nocache(file);
+ 
+     // version checks
+     {
+@@ -4524,6 +4540,7 @@ size_t llama_context::state_seq_load_file(llama_seq_id seq_id, const char * file
+ 
+ size_t llama_context::state_seq_save_file(llama_seq_id seq_id, const char * filepath, const llama_token * tokens, size_t n_token_count) {
+     llama_file file(filepath, "wb");
++    file_nocache(file);
+ 
+     file.write_u32(LLAMA_STATE_SEQ_MAGIC);
+     file.write_u32(LLAMA_STATE_SEQ_VERSION);
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 20d6ce0..e6d22a0 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -54,6 +54,7 @@ namespace {
+ struct moe_cache_lru {
+     static constexpr int   n_class  = 8; // floor(log2(1/(1 - 2^(-1/crf_half_life)))) = 7, class of CRF_max for half-life of 128
+     static constexpr float crf_half_life = 128.0f; // tokens
++    static constexpr int   n_recent = 64;   // Vertex: token che contano in un blocco piu' grande, vedi plan()
+     static constexpr int   n_decay  = 8192; // the decay of a CRF is 0 for the device from this many tokens on
+ 
+     int32_t n_expert = 0;
+@@ -72,6 +73,7 @@ struct moe_cache_lru {
+     int32_t tail[n_class];
+     std::vector<int8_t>  list_of; // [n_slots] class list of the slot
+     int32_t n_filled = 0;         // slots that hold an expert
++    std::vector<uint8_t> busy;    // [n_slots] Vertex: vi si sta leggendo in anticipo un esperto, il posto non si puo' dare ad altri
+ 
+     std::vector<float>   crf;      // [n_layer*n_expert]
+     std::vector<int64_t> last_use; // [n_layer*n_expert] layer clock at the last use, -1 if not used
+@@ -113,6 +115,7 @@ struct moe_cache_lru {
+         head[0] = 0;
+         tail[0] = n_slots - 1;
+         list_of.assign(n_slots, 0);
++        busy.assign(n_slots, 0);
+         n_filled = 0;
+     }
+ 
+@@ -144,6 +147,48 @@ struct moe_cache_lru {
+         list_of[s] = c;
+     }
+ 
++    // Vertex: il posto s sara' il primo a essere liberato
++    void move_first(int32_t s) {
++        if (s == head[0]) {
++            return;
++        }
++        move(s, 0);
++        if (head[0] == s) {
++            return; // era l'unico
++        }
++        tail[0] = prev[s];
++        next[tail[0]] = -1;
++        prev[s] = -1;
++        next[s] = head[0];
++        prev[head[0]] = s;
++        head[0] = s;
++    }
++
++    // Vertex: da' un posto all'esperto e dello strato il prima che sia scelto, senza toccare le statistiche. -1 se non ce n'e'.
++    // I posti scelti dall'ultimo plan() dello strato il_cur restano: la scheda sta per leggerli.
++    int32_t reserve(int32_t il, int32_t e, int32_t il_cur) {
++        const int32_t s = victim(il_cur, false);
++        if (s < 0) {
++            return -1;
++        }
++        evict(s);
++        key_of[s] = make_key(il, e);
++        slot_map[il][e] = s;
++        n_filled++;
++        busy[s] = 1;
++        move_first(s);
++        return s;
++    }
++
++    // Vertex: il posto s non contiene piu' un esperto
++    void evict(int32_t s) {
++        if (key_of[s] >= 0) {
++            slot_map[key_layer(key_of[s])][key_expert(key_of[s])] = empty;
++            key_of[s] = -1;
++            n_filled--;
++        }
++    }
++
+     // key = index of an expert of a layer in crf and last_use
+     int32_t make_key(int32_t il, int32_t e) const { return il*n_expert + e; }
+     int32_t key_layer (int32_t key) const { return key / n_expert; }
+@@ -207,14 +252,14 @@ struct moe_cache_lru {
+     // the least recently used slot of list c that this plan() does not select, -1 if none
+     int32_t candidate(int c, int32_t il) const {
+         for (int32_t s = head[c]; s >= 0; s = next[s]) {
+-            if (!is_selected(il, key_of[s])) {
++            if (!is_selected(il, key_of[s]) && !busy[s]) {
+                 return s;
+             }
+         }
+         return -1;
+     }
+ 
+-    int32_t victim(int32_t il) const {
++    int32_t victim(int32_t il, bool required = true) const {
+         int32_t res = -1;
+         double res_score = -1.0;
+         for (int c = 0; c < n_class; ++c) {
+@@ -233,7 +278,7 @@ struct moe_cache_lru {
+                 res_score = score;
+             }
+         }
+-        if (res < 0) {
++        if (res < 0 && required) {
+             GGML_ABORT("no MoE cache victim");
+         }
+         return res;
+@@ -273,13 +318,31 @@ struct moe_cache_lru {
+ 
+         int32_t * slots = slot_map[il];
+ 
++        // Vertex: un blocco grande usa quasi tutti gli esperti e svuoterebbe la cache. Contano solo quelli delle ultime parole, che
++        // serviranno per scrivere la risposta. Gli altri sono i primi a uscire.
++        const bool large = n_tokens > n_recent;
++        if (large) {
++            clock[il] += n_tokens - n_recent;
++            for (size_t i = n_ids - (size_t) n_recent*n_used; i < n_ids; i += n_used) {
++                for (int32_t k = 0; k < n_used; ++k) {
++                    use(il, make_key(il, ids[i + k]));
++                }
++                clock[il]++;
++            }
++        }
++        auto recent = [&](int32_t key) { return !large || clock[il] - last_use[key] <= n_recent; };
++
+         // update the CRF of all selected experts and promote hits before choosing victims for misses
+         misses.clear();
+         for (int32_t e : uniq) {
+             const int32_t key = make_key(il, e);
+-            use(il, key);
++            if (!large) {
++                use(il, key);
++            }
+             if (slots[e] < n_slots) {
+-                move(slots[e], class_of(key));
++                if (recent(key)) {
++                    move(slots[e], class_of(key));
++                }
+                 n_hit++;
+             } else {
+                 misses.push_back(e);
+@@ -343,10 +406,16 @@ struct moe_cache_lru {
+             const int32_t key = make_key(il, e);
+             key_of[s] = key;
+             slots[e]  = s;
+-            move(s, class_of(key));
++            if (recent(key)) {
++                move(s, class_of(key));
++            } else {
++                move_first(s);
++            }
+             fills.push_back({ e, s });
+         }
+-        clock[il] += n_tokens;
++        if (!large) {
++            clock[il] += n_tokens;
++        }
+         return true;
+     }
+ };
+@@ -528,6 +597,68 @@ static size_t llama_moe_cache_mem_available() {
+ #endif
+ }
+ 
++// Vertex: mentre si leggono gli esperti dal disco la scheda resta ferma, macOS le abbassa la frequenza e i calcoli
++// successivi vanno a meta' velocita' (misurato su M2: 5,5 token/s invece di 10,9). Un lavoro minuscolo ripetuto la tiene sveglia.
++// Dura solo finche' il modello lavora: 30 ms dopo l'ultimo strato il thread si ferma. VERTEX_SVEGLIA=0 lo toglie.
++struct moe_cache_awake {
++    void * job = nullptr; // con una coda propria: in quella del motore resterebbe in fila dietro ai suoi calcoli
++    void (*job_run)(void *)  = nullptr;
++    void (*job_free)(void *) = nullptr;
++
++    std::thread             thread;
++    std::mutex              mutex;
++    std::condition_variable cv;
++    std::atomic<int64_t>    until { 0 };
++    bool                    stop   = false;
++    std::atomic<size_t>     n_jobs { 0 };
++
++    explicit moe_cache_awake(ggml_backend_dev_t dev) {
++        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++        auto * job_init = (void * (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(reg, "vertex_awake_init");
++        job_run  = (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "vertex_awake_run");
++        job_free = (void (*)(void *)) ggml_backend_reg_get_proc_address(reg, "vertex_awake_free");
++        job = job_init && job_run && job_free ? job_init(dev) : nullptr;
++        if (job != nullptr) {
++            thread = std::thread([this] { run(); });
++        }
++    }
++
++    ~moe_cache_awake() {
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            stop = true;
++        }
++        cv.notify_all();
++        if (thread.joinable()) {
++            thread.join();
++        }
++        if (job != nullptr) {
++            job_free(job);
++        }
++    }
++
++    void keep(int64_t us) {
++        until = ggml_time_us() + us;
++        { std::lock_guard<std::mutex> lock(mutex); } // il thread non puo' perdere la chiamata fra il controllo e l'attesa
++        cv.notify_one();
++    }
++
++    void run() {
++        std::unique_lock<std::mutex> lock(mutex);
++        for (;;) {
++            cv.wait(lock, [this] { return stop || ggml_time_us() < until; });
++            if (stop) {
++                return;
++            }
++            lock.unlock();
++            job_run(job);
++            std::this_thread::sleep_for(std::chrono::microseconds(50));
++            n_jobs++;
++            lock.lock();
++        }
++    }
++};
++
+ // reads host experts from the mmap'd model files with O_DIRECT into a ring of pinned slots, and uploads each slot as soon as its read is done
+ // when the model does not fit in RAM, an upload from mmap reads the missing pages one fault at a time, and faults from more threads wait on the page cache lock of the file
+ struct moe_cache_reader {
+@@ -569,7 +700,22 @@ struct moe_cache_reader {
+         const uint8_t * src;
+         size_t          skew;   // of src in buf
+         size_t          n;      // bytes uploaded
++        uint8_t       * host = nullptr; // Vertex: destinazione nella memoria unica, buf e' l'appoggio del thread che legge
++    };
++
++    // Vertex: lettura in anticipo. Mentre la scheda calcola uno strato si leggono gli esperti che il prossimo usera' probabilmente,
++    // nei posti della cache che stavano per essere liberati. Le letture che servono subito passano sempre davanti.
++    enum early_state : uint8_t { EARLY_QUEUED, EARLY_READING, EARLY_READY, EARLY_FAILED, EARLY_CANCELLED };
++    struct early_piece {
++        piece       p;
++        early_state state;
+     };
++    std::vector<early_piece> earlies;           // dal piu' probabile
++    size_t                   early_next    = 0; // primo non ancora preso
++    int32_t                  early_active  = 0;
++    int32_t                  early_threads = 4; // con pochi token gli altri restano liberi per le letture che servono subito
++    std::atomic<size_t>      early_bytes { 0 }; // letti in anticipo
++    std::atomic<size_t>      early_used  { 0 }; // di questi, serviti
+ 
+     struct slot {
+         uint8_t            * data;
+@@ -581,10 +727,12 @@ struct moe_cache_reader {
+         ggml_backend_buffer_ptr buf;
+         std::vector<slot> slots;
+         size_t next = 0; // slot of the next piece
++        ggml_backend_buffer_type_t shared = nullptr; // Vertex: memoria unica, si legge direttamente nei tensori di questo tipo di buffer
+     };
+ 
+     std::vector<file> files;
+     std::unordered_map<ggml_backend_t, stage> stages;
++    std::unique_ptr<moe_cache_awake> awake; // Vertex
+     bool   ok    = true; // false after a failed read, then the uploads read through mmap
+     size_t bytes = 0;    // read with direct I/O
+ 
+@@ -638,6 +786,21 @@ struct moe_cache_reader {
+             ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(dev);
+             size_t pad = 0;
+ #if defined(__APPLE__)
++            // Vertex: con la memoria unica la destinazione e' gia' memoria del processore. Si legge li', senza appoggio,
++            // senza il buffer creato per ogni copia e senza un comando alla scheda. VERTEX_DIRECT=0 torna al modo originale.
++            if (buft == nullptr) {
++                ggml_backend_buffer_type_t def = ggml_backend_get_default_buffer_type(backend);
++                const char * env = getenv("VERTEX_DIRECT");
++                if (strstr(ggml_backend_buft_name(def), "_Private") == nullptr && (env == nullptr || atoi(env) != 0)) {
++                    stages[backend].shared = def;
++                    const char * env_awake = getenv("VERTEX_SVEGLIA");
++                    if (!awake && (env_awake == nullptr || atoi(env_awake) != 0)) {
++                        awake = std::make_unique<moe_cache_awake>(dev);
++                    }
++                    LLAMA_LOG_INFO("%s: Vertex: gli esperti si leggono dal disco direttamente nella memoria di %s\n", __func__, ggml_backend_name(backend));
++                    continue;
++                }
++            }
+             // unified memory: no pinned host buffer type, the device reads a CPU buffer directly
+             if (buft == nullptr) {
+                 buft = ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
+@@ -753,23 +916,217 @@ struct moe_cache_reader {
+ #endif
+     }
+ 
++    // Vertex: legge pagine intere (piu' veloce di una lettura non allineata) nell'appoggio di questo thread, poi copia nella destinazione
++    static bool read_shared(piece p) {
++        struct staging {
++            uint8_t * data = nullptr;
++            ~staging() { free(data); }
++        };
++        static thread_local staging st;
++        if (st.data == nullptr && posix_memalign((void **) &st.data, p.align, slot_size) != 0) {
++            st.data = nullptr;
++            return false;
++        }
++        p.buf = st.data;
++        if (!read_piece(p)) {
++            return false;
++        }
++        memcpy(p.host, p.buf + p.skew, p.n);
++        return true;
++    }
++
+     void worker() {
+         std::unique_lock<std::mutex> lock(mutex);
+         for (;;) {
+-            cv_work.wait(lock, [this] { return stop || n_taken < n_ready; });
++            cv_work.wait(lock, [this] { return stop || n_taken < n_ready || (early_next < earlies.size() && early_active < early_threads); });
+             if (stop) {
+                 return;
+             }
++            if (n_taken >= n_ready) {
++                const size_t i = early_next++;
++                if (earlies[i].state != EARLY_QUEUED) {
++                    continue;
++                }
++                const piece p = earlies[i].p;
++                earlies[i].state = EARLY_READING;
++                early_active++;
++                lock.unlock();
++                const bool res = read_shared(p);
++                lock.lock();
++                early_active--;
++                early_bytes += res ? p.n : 0;
++                earlies[i].state = res ? EARLY_READY : EARLY_FAILED;
++                cv_done.notify_all();
++                continue;
++            }
+             const size_t i = n_taken++;
+             const piece p = pieces[i];
+             lock.unlock();
+-            const bool res = read_piece(p);
++            const bool res = p.host ? read_shared(p) : read_piece(p);
+             lock.lock();
+             state[i] = res ? 1 : 2;
+             cv_done.notify_all();
+         }
+     }
+ 
++    // Vertex: il tensore sta nella memoria comune a processore e scheda, quindi si legge e si scrive senza un comando alla scheda
++    bool is_shared(ggml_backend_t backend, const ggml_tensor * t) const {
++        const auto it = stages.find(backend);
++        const ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
++        return it != stages.end() && it->second.shared != nullptr && buf != nullptr && ggml_backend_buffer_get_type(buf) == it->second.shared;
++    }
++
++    // Vertex: divide un intervallo in letture allineate, con destinazione nella memoria unica
++    static void push_pieces(std::vector<piece> & list, const file & f, const range & r) {
++        for (size_t done = 0; done < r.size; ) {
++            const size_t offs   = (r.src - f.addr) + done;
++            const size_t skew   = offs & (f.align - 1);
++            const size_t n      = std::min(r.size - done, slot_size - skew);
++            const size_t n_read = GGML_PAD(skew + n, f.align);
++            const size_t start  = offs - skew;
++            list.push_back({ f.fd, start, n_read, std::min(n_read, f.size - start), f.align, nullptr, r.dst, r.offs + done, r.src + done, skew, n, (uint8_t *) r.dst->data + r.offs + done });
++            done += n;
++        }
++    }
++
++    // Vertex: avvia le letture in anticipo, dalla piu' probabile. first[i] e' la prima parte dell'intervallo i.
++    // Quelle precedenti ancora in corso restano al loro posto in earlies: keep dice se qualcuno le aspetta.
++    void early_start(const std::vector<range> & ranges, int32_t n_active, bool keep, std::vector<size_t> & first) {
++        std::vector<piece> list;
++        first.clear();
++        for (const range & r : ranges) {
++            first.push_back(list.size());
++            push_pieces(list, *find(r.src, r.size), r);
++        }
++        first.push_back(list.size());
++        {
++            std::lock_guard<std::mutex> lock(mutex);
++            if (!keep && early_active == 0) {
++                earlies.clear();
++            }
++            early_next = earlies.size();
++            for (size_t & i : first) {
++                i += early_next;
++            }
++            for (const piece & p : list) {
++                earlies.push_back({ p, EARLY_QUEUED });
++            }
++            early_threads = n_active;
++        }
++        cv_work.notify_all();
++        if (awake) {
++            awake->keep(n_active > 4 ? 1000*1000 : 30*1000);
++        }
++    }
++
++    // annulla le letture non ancora iniziate
++    void early_cancel() {
++        std::lock_guard<std::mutex> lock(mutex);
++        for (size_t i = early_next; i < earlies.size(); ++i) {
++            earlies[i].state = EARLY_CANCELLED;
++        }
++        early_next = earlies.size();
++    }
++
++    // aggiunge a missing le parti [i0, i1) annullate: vanno lette adesso
++    void early_missing(size_t i0, size_t i1, std::vector<range> & missing) {
++        std::lock_guard<std::mutex> lock(mutex);
++        for (size_t i = i0; i < i1; ++i) {
++            if (earlies[i].state == EARLY_CANCELLED) {
++                const piece & p = earlies[i].p;
++                missing.push_back({ p.dst, p.dst_offs, p.src, p.n });
++            }
++        }
++    }
++
++    // aspetta le parti [i0, i1) gia' iniziate, quelle fallite si aggiungono a missing
++    void early_wait(size_t i0, size_t i1, std::vector<range> & missing) {
++        std::unique_lock<std::mutex> lock(mutex);
++        for (size_t i = i0; i < i1; ++i) {
++            cv_done.wait(lock, [&] { return earlies[i].state != EARLY_READING; });
++            const piece & p = earlies[i].p;
++            if (earlies[i].state == EARLY_READY) {
++                early_used += p.n;
++            } else if (earlies[i].state == EARLY_FAILED) {
++                missing.push_back({ p.dst, p.dst_offs, p.src, p.n });
++            }
++        }
++    }
++
++    // aspetta le letture in anticipo gia' iniziate, quelle in coda vanno annullate prima
++    void early_drain() {
++        std::unique_lock<std::mutex> lock(mutex);
++        cv_done.wait(lock, [&] { return early_active == 0; });
++    }
++
++    // true se un thread sta ancora leggendo una delle parti [i0, i1)
++    bool early_reading(size_t i0, size_t i1) {
++        std::lock_guard<std::mutex> lock(mutex);
++        return std::any_of(earlies.begin() + i0, earlies.begin() + i1, [](const early_piece & e) { return e.state == EARLY_READING; });
++    }
++
++    // true se tutte le parti [i0, i1) sono state lette
++    bool early_ready(size_t i0, size_t i1) {
++        std::lock_guard<std::mutex> lock(mutex);
++        return std::all_of(earlies.begin() + i0, earlies.begin() + i1, [](const early_piece & e) { return e.state == EARLY_READY; });
++    }
++
++    // Vertex: legge tutte le parti insieme, ognuna direttamente nella sua destinazione. Al ritorno i dati ci sono gia'.
++    void upload_shared(ggml_backend_t backend, stage & st, const std::vector<range> & ranges) {
++        // la scheda potrebbe ancora usare la destinazione, o starci copiando altri esperti
++        ggml_backend_synchronize(backend);
++
++        std::vector<piece> list;
++        for (const range & r : ranges) {
++            const file * f = find(r.src, r.size);
++            ggml_backend_buffer_t buf = r.dst->view_src ? r.dst->view_src->buffer : r.dst->buffer;
++            if (f == nullptr || buf == nullptr || ggml_backend_buffer_get_type(buf) != st.shared) {
++                ggml_backend_tensor_set_async(backend, r.dst, r.src, r.offs, r.size);
++                continue;
++            }
++            push_pieces(list, *f, r);
++        }
++        if (list.empty()) {
++            return;
++        }
++        if (awake) {
++            awake->keep(1000*1000); // la lettura di un blocco grande puo' durare a lungo
++        }
++        std::unique_lock<std::mutex> lock(mutex);
++        pieces.swap(list);
++        state.assign(pieces.size(), 0);
++        n_taken = 0;
++        n_ready = pieces.size();
++        for (size_t i = 1; i < std::min<size_t>(pieces.size(), n_threads + 1); ++i) {
++            cv_work.notify_one();
++        }
++        // anche questo thread legge: con pochi esperti si evita di aspettare che un altro si svegli
++        while (n_taken < n_ready) {
++            const size_t i = n_taken++;
++            const piece p = pieces[i];
++            lock.unlock();
++            const bool res = read_shared(p);
++            lock.lock();
++            state[i] = res ? 1 : 2;
++        }
++        for (size_t i = 0; i < pieces.size(); ++i) {
++            cv_done.wait(lock, [&] { return state[i] != 0; });
++            const piece & p = pieces[i];
++            if (state[i] == 2) {
++                if (ok) {
++                    LLAMA_LOG_WARN("%s: direct I/O read failed, reading the experts through mmap from now on\n", __func__);
++                    ok = false;
++                }
++                memcpy(p.host, p.src, p.n);
++            } else {
++                bytes += p.n;
++            }
++        }
++        if (awake) {
++            awake->keep(30*1000);
++        }
++    }
++
+     // the ranges outside of the mappings with direct I/O are uploaded from their source
+     void upload(ggml_backend_t backend, const std::vector<range> & ranges) {
+         const auto it = stages.find(backend);
+@@ -780,6 +1137,10 @@ struct moe_cache_reader {
+             return;
+         }
+         stage & st = it->second;
++        if (st.shared != nullptr) {
++            upload_shared(backend, st, ranges);
++            return;
++        }
+ 
+         // the workers are idle between uploads
+         pieces.clear();
+@@ -1092,10 +1453,12 @@ struct llama_moe_cache::impl {
+     };
+ 
+     struct stats {
++        size_t early = 0; // Vertex: mancanti gia' letti, o in lettura, quando servivano
+         size_t hits   = 0;
+         size_t misses = 0;
+         size_t cpu    = 0; // misses computed on the CPU
+         size_t bytes  = 0;
++        int64_t t_wait = 0, t_read = 0, t_other = 0, t_last = 0, n_copy = 0, n_read = 0; // Vertex, in microsecondi
+     };
+ 
+     static constexpr int64_t max_batch = 32;
+@@ -1175,6 +1538,203 @@ struct llama_moe_cache::impl {
+     // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
+     FILE * trace = nullptr;
+ 
++    // Vertex: lettura in anticipo, vedi moe_cache_reader::early_piece. VERTEX_ANTICIPO: esperti piu' probabili per token, 0 la toglie
++    struct scores {
++        int32_t       il = -1;
++        ggml_tensor * t  = nullptr;
++    };
++    mutable scores next_scores;             // punteggi per la prossima richiesta che si costruisce
++    // parametro del nodo che chiede i posti: lo strato di cui porta i punteggi (nei modelli a passaggi ripetuti lo strato in lettura non basta a dirlo)
++    static constexpr int LLAMA_MOE_CACHE_NEXT_LAYER = GGML_MAX_OP_PARAMS/sizeof(int32_t) - 1;
++    int32_t early_k = 10;
++
++    struct early_expert {
++        int32_t ig, expert, slot;
++        size_t  i0, i1; // parti in moe_cache_reader::earlies
++    };
++    int32_t early_il = -1;             // strato (fisico) che si sta leggendo in anticipo
++    std::vector<early_expert> early;
++    std::vector<early_expert> early_late; // non serve piu', ma una parte e' ancora in lettura: il posto resta occupato
++    std::vector<uint8_t> selected;
++
++    bool plan_shared = false; // Vertex: con no_alloc il lettore non esiste. Qui c'e' se esisterebbe, cosi' la memoria stimata e' quella vera
++
++    bool is_shared(int32_t ig) const {
++        if (ig >= 0 && plan_shared) {
++            return true;
++        }
++        if (!reader || ig < 0) {
++            return false;
++        }
++        const auto it = reader->stages.find(devices[groups[ig].id].backend);
++        return it != reader->stages.end() && it->second.shared != nullptr;
++    }
++
++    // Vertex: quanti posti sa distinguere Metal quando moltiplica molte parole insieme (kernel_mul_mm_id_map0): un filo per posto,
++    // al massimo 1024, e 8 + 2*n_expert_used byte per posto nei 32 KB di memoria del gruppo di fili
++    int32_t metal_max_slots() const {
++        return std::min<int32_t>(1024, 32768/(8 + 2*n_expert_used)) - n_zero;
++    }
++
++    // Vertex: con la memoria unica anche i blocchi grandi leggono dalla cache, se un gruppo contiene uno strato intero:
++    // niente seconda copia degli esperti nel buffer di calcolo
++    int64_t batch_limit(int32_t ig) const {
++        const group & g = groups[ig];
++        static const bool grandi = getenv("VERTEX_GRANDI") == nullptr || atoi(getenv("VERTEX_GRANDI")) != 0;
++        return grandi && is_shared(ig) && g.n_slots >= g.lru.n_expert && g.n_slots <= metal_max_slots() ? INT64_MAX : max_batch;
++    }
++
++    // Vertex: un gruppo che non contiene uno strato intero non puo' servire un blocco di poche decine di parole: lo calcolerebbe la CPU
++    // con gli esperti presi dal disco una pagina alla volta. Spezzato in pezzi che stanno nella cache, lo stesso blocco costa molto meno.
++    // Da 32 parole in su conviene invece il blocco unico, che copia sulla scheda gli esperti che gli servono (misurato con Inkling 2 Mini:
++    // 31 parole da 8.7 a 2.6 secondi, 43 parole 4.0 secondi a pezzi e 3.0 intere).
++    uint32_t split_size(uint32_t n_tokens, uint32_t n_ubatch) const {
++        static const uint32_t split_max = getenv("VERTEX_SPEZZA") ? atoi(getenv("VERTEX_SPEZZA")) : max_batch - 1;
++        if (n_tokens < 2 || n_tokens > split_max) {
++            return n_ubatch;
++        }
++        int64_t n = n_ubatch;
++        for (size_t ig = 0; ig < groups.size(); ++ig) {
++            const group & g = groups[ig];
++            if (g.n_slots > 0 && is_shared(ig) && g.host && batch_limit(ig) == max_batch) {
++                n = std::min<int64_t>({ n, max_in_graph, std::max<int64_t>(1, g.n_slots/n_expert_used) });
++            }
++        }
++        return (uint32_t) n;
++    }
++
++    // gli stessi limiti di get_slot_map: se lo strato non legge dalla cache, la lettura in anticipo non serve
++    bool wants_scores(int32_t il, int64_t n_tokens) const {
++        if (early_k <= 0 || il < 0 || il >= (int32_t) layers.size() || !is_shared(layers[il].ig)) {
++            return false;
++        }
++        const group & g = groups[layers[il].ig];
++        return g.host && n_tokens >= 1 && n_tokens <= batch_limit(layers[il].ig) && std::min<int64_t>(n_tokens*n_expert_used, g.lru.n_expert) <= g.n_slots;
++    }
++
++    // i posti le cui letture sono finite tornano disponibili
++    void early_free_late() {
++        size_t n = 0;
++        for (const early_expert & x : early_late) {
++            if (reader->early_reading(x.i0, x.i1)) {
++                early_late[n++] = x;
++            } else {
++                groups[x.ig].lru.busy[x.slot] = 0;
++            }
++        }
++        early_late.resize(n);
++    }
++
++    // la scelta vera dello strato il e' arrivata: gli esperti letti in anticipo che servono restano in early, gli altri si lasciano
++    void early_settle(int32_t il, const std::vector<int32_t> & ids) {
++        early_free_late();
++        if (early.empty()) {
++            return;
++        }
++        reader->early_cancel();
++        selected.assign(groups[early[0].ig].lru.n_expert, 0);
++        if (il == early_il) {
++            for (int32_t e : ids) {
++                selected[e] = 1;
++            }
++        }
++        size_t n = 0;
++        for (const early_expert & x : early) {
++            moe_cache_lru & lru = groups[x.ig].lru;
++            if (selected[x.expert]) {
++                early[n++] = x;
++                lru.busy[x.slot] = 0; // plan() lo trova nella cache
++            } else if (reader->early_ready(x.i0, x.i1)) {
++                lru.busy[x.slot] = 0; // resta nella cache, primo a uscire
++            } else {
++                lru.evict(x.slot);
++                early_late.push_back(x);
++            }
++        }
++        early.resize(n);
++        early_free_late();
++    }
++
++    // legge in anticipo gli esperti dello strato il con il punteggio piu' alto, mentre la scheda calcola lo strato il_cur
++    void early_read(int32_t il, const ggml_tensor * t, int32_t il_cur, int64_t n_tokens) {
++        const int32_t pil = layers[il].phys_il >= 0 ? layers[il].phys_il : il;
++        const layer & l   = layers[pil]; // nei passaggi ripetuti solo lo strato fisico ha l'elenco degli esperti
++        group & g = groups[l.ig];
++        moe_cache_lru & lru = g.lru;
++        const int32_t * slots = lru.slot_map[pil];
++        const int64_t   n_exp = t->ne[0];
++        early.clear();
++        if (slots == nullptr) {
++            return;
++        }
++        for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++            if (pins.has(l.experts[ip]) || reader->find((const uint8_t *) l.experts[ip]->data, ggml_nbytes(l.experts[ip])) == nullptr) {
++                return;
++            }
++            for (const ggml_tensor * scale_bank : g.scale_banks[ip]) {
++                if (scale_bank != nullptr && !reader->is_shared(devices[g.id].backend, scale_bank)) {
++                    return;
++                }
++            }
++        }
++        // il punteggio di un esperto e' il distacco dal primo del suo token, cosi' i token si confrontano
++        std::vector<std::pair<float, int32_t>> row(n_exp);
++        std::vector<float> best(n_exp, -INFINITY);
++        for (int64_t i = 0; i < t->ne[1]; ++i) {
++            const float * s = (const float *) ((const char *) t->data + i*t->nb[1]);
++            for (int64_t e = 0; e < n_exp; ++e) {
++                row[e] = { s[e], (int32_t) e };
++            }
++            const size_t k = std::min<size_t>(t->ne[1] < n_tokens ? 2*early_k : early_k, n_exp); // il campione di un blocco grande ne vede di meno
++            std::partial_sort(row.begin(), row.begin() + k, row.end(), std::greater<>());
++            for (size_t j = 0; j < k; ++j) {
++                float & b = best[row[j].second];
++                b = std::max(b, row[j].first - row[0].first);
++            }
++        }
++        row.clear();
++        for (int32_t e = 0; e < (int32_t) n_exp; ++e) {
++            if (best[e] > -INFINITY && slots[e] >= g.n_slots) {
++                row.emplace_back(best[e], e);
++            }
++        }
++        std::sort(row.begin(), row.end(), std::greater<>());
++
++        const bool large = n_tokens > max_in_graph;
++        const size_t n_max = large ? row.size() : std::min<size_t>(row.size(), 16);
++        std::vector<moe_cache_reader::range> ranges;
++        for (size_t i = 0; i < n_max; ++i) {
++            const int32_t e = row[i].second;
++            const int32_t s = lru.reserve(pil, e, il_cur);
++            if (s < 0) {
++                break;
++            }
++            early.push_back({ l.ig, e, s, ranges.size(), 0 });
++            for (size_t ip = 0; ip < l.experts.size(); ++ip) {
++                const ggml_tensor * w = l.experts[ip];
++                ranges.push_back({ g.banks[ip], s*w->nb[2], (const uint8_t *) w->data + e*w->nb[2], w->nb[2] });
++                // i fattori di scala dell'esperto sono gia' in memoria: il posto e' libero, la scheda non li sta leggendo
++                for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
++                    if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
++                        const int64_t rows = g.scale_rows[ip][k];
++                        memcpy((float *) scale_bank->data + s*rows, l.scales[ip][k].data() + e*rows, rows*sizeof(float));
++                    }
++                }
++            }
++        }
++        if (early.empty()) {
++            return;
++        }
++        early_il = pil;
++        std::vector<size_t> first;
++        reader->early_start(ranges, large ? moe_cache_reader::n_threads : 4, !early_late.empty(), first);
++        for (early_expert & x : early) {
++            const size_t r = x.i0;
++            x.i0 = first[r];
++            x.i1 = first[r + l.experts.size()];
++        }
++    }
++
+     // slot maps in host memory
+     ggml_context_ptr ctx_host;
+     ggml_backend_buffer_ptr buf_host;
+@@ -1380,8 +1940,86 @@ struct llama_moe_cache::impl {
+             }
+         }
+ 
++#ifdef __APPLE__
++        // Vertex: Metal ha un limite di posti, vedi metal_max_slots. Con tanta memoria i posti sono di piu': il gruppo si divide
++        // per strati, cosi' anche i blocchi grandi leggono dalla cache, vedi batch_limit.
++        {
++            const char * env = getenv("VERTEX_GRUPPO");
++            const size_t limit = env != nullptr && atoi(env) > 0 ? atoi(env) : metal_max_slots();
++            std::vector<group> split;
++            for (group & g : groups) {
++                const device & d = devices[g.id];
++                const size_t n_expert  = g.ref[0]->ne[2];
++                const size_t budget    = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
++                const size_t n_slots   = std::min(g.layers.size()*n_expert, budget/std::max<size_t>(1, alloc_size(g, 1) - alloc_size(g, 0)) + 1);
++                const size_t n_layers  = std::max<size_t>(1, limit*g.layers.size()/n_slots); // strati per parte
++                if (n_slots <= limit || g.layers.size() <= n_layers || g.n_scalar > 0) {
++                    split.push_back(std::move(g));
++                    continue;
++                }
++                const size_t n_parts = (g.layers.size() + n_layers - 1)/n_layers;
++                for (size_t i = 0; i < n_parts; ++i) {
++                    group & part = split.emplace_back();
++                    part.id         = g.id;
++                    part.scale_rows = g.scale_rows;
++                    part.host       = g.host;
++                    part.layers.assign(g.layers.begin() + g.layers.size()*i/n_parts, g.layers.begin() + g.layers.size()*(i + 1)/n_parts);
++                    part.host_bytes = g.host_bytes/g.layers.size()*part.layers.size();
++                    part.ref        = llama_moe_cache_layer_experts(model.layers[part.layers[0]], &model.w_scales, nullptr);
++                }
++            }
++            groups = std::move(split);
++        }
++#endif
++
++        std::vector<size_t> budgets(groups.size());
++        for (size_t ig = 0; ig < groups.size(); ++ig) {
++            const device & d = devices[groups[ig].id];
++            budgets[ig] = (size_t) ((double) size*d.split/split_sum*groups[ig].host_bytes/d.host_bytes);
++        }
++#ifdef __APPLE__
++        // Vertex: con una cache piccola i gruppi di pochi strati non conterrebbero gli esperti di un blocco, che finirebbe calcolato dalla CPU
++        // (4 secondi per 30 parole). Ogni gruppo ha almeno i posti di uno strato intero, se cosi' agli altri resta almeno un quarto della memoria.
++        for (size_t id = 0; id < devices.size(); ++id) {
++            const size_t total = (size_t) ((double) size*devices[id].split/split_sum);
++            std::vector<bool> fixed(groups.size(), false);
++            std::vector<size_t> res = budgets;
++            size_t used = 0;
++            for (bool again = true; again;) {
++                again = false;
++                size_t bytes = 0;
++                for (size_t ig = 0; ig < groups.size(); ++ig) {
++                    bytes += groups[ig].id == (int32_t) id && !fixed[ig] ? groups[ig].host_bytes : 0;
++                }
++                for (size_t ig = 0; ig < groups.size() && used <= total/4*3; ++ig) {
++                    if (groups[ig].id != (int32_t) id || fixed[ig]) {
++                        continue;
++                    }
++                    const size_t least = alloc_size(groups[ig], groups[ig].ref[0]->ne[2]);
++                    res[ig] = (size_t) ((double) (total - used)*groups[ig].host_bytes/bytes);
++                    if (res[ig] < least) {
++                        res[ig]   = least;
++                        fixed[ig] = true;
++                        used     += least;
++                        again     = true;
++                        break;
++                    }
++                }
++            }
++            if (used > 0 && used <= total/4*3) {
++                budgets = res;
++            }
++        }
++#endif
++
+         // within a device the budget is split by the size of the experts, so each group caches the same fraction of its experts
+         cpu_share_q = (uint32_t) std::lround(cpu_share*65536.0f);
++        if (const char * env = getenv("VERTEX_ANTICIPO"); env != nullptr && *env != '\0') {
++            early_k = atoi(env);
++        }
++        if (this->cpu_share > 0.0f) {
++            early_k = 0; // quali esperti calcola la CPU dipenderebbe dai tempi del disco: le risposte non sarebbero ripetibili
++        }
+         if (const char * path = getenv("LLAMA_MOE_CACHE_TRACE"); path != nullptr && *path != '\0') {
+             trace = fopen(path, "wb");
+             if (trace == nullptr) {
+@@ -1398,9 +2036,8 @@ struct llama_moe_cache::impl {
+         std::vector<size_t> n_tensors(devices.size(), 0);
+         size_t n_tensors_host = 0;
+         for (group & g : groups) {
+-            const device & d = devices[g.id];
+             const int32_t n_expert  = g.ref[0]->ne[2];
+-            const size_t  budget    = (size_t) ((double) size*d.split/split_sum*g.host_bytes/d.host_bytes);
++            const size_t  budget    = budgets[&g - groups.data()];
+             const int32_t max_slots = g.layers.size()*n_expert;
+             while (g.n_slots < max_slots && alloc_size(g, g.n_slots + 1) <= budget) {
+                 g.n_slots++;
+@@ -1633,6 +2270,17 @@ struct llama_moe_cache::impl {
+                 }
+             }
+         }
++#ifdef __APPLE__
++        if (no_alloc) {
++            const char * env_direct_io = getenv("LLAMA_MOE_CACHE_DIRECT_IO");
++            const char * env_shared    = getenv("VERTEX_DIRECT");
++            plan_shared = env_direct_io != nullptr && atoi(env_direct_io) != 0 && (env_shared == nullptr || atoi(env_shared) != 0);
++            for (const device & d : devices) {
++                plan_shared = plan_shared && (d.host_bytes == 0 || (ggml_backend_dev_host_buffer_type(ggml_backend_get_device(d.backend)) == nullptr &&
++                    strstr(ggml_backend_buft_name(ggml_backend_get_default_buffer_type(d.backend)), "_Private") == nullptr));
++            }
++        }
++#endif
+ 
+         // the state on the device, for the groups that the device can look up: per-expert scales are not in memory that it reads
+         for (size_t ig = 0; ig < groups.size(); ++ig) {
+@@ -2300,7 +2948,7 @@ struct llama_moe_cache::impl {
+         // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
+         // the scheduler only reads host experts, the others always use the cache, even with 0 tokens (no outputs in the last layer)
+         const bool host = groups[l.ig].host;
+-        if ((n_tokens == 0 && host) || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
++        if ((n_tokens == 0 && host) || n_tokens > batch_limit(l.ig) || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].n_slots) {
+             return nullptr;
+         }
+         GGML_ASSERT(!cpu_part || l.slot_map_cpu != nullptr);
+@@ -2425,11 +3073,13 @@ struct llama_moe_cache::impl {
+         // large batches only read the cache, so the experts used in generation stay in it
+         const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
+         const int32_t * slots = g.lru.slot_map[pil];
+-        if (slots == nullptr || slots[e] >= g.n_slots) {
++        // Vertex: un posto occupato si sta ancora riempiendo dal disco, non si copia
++        const std::vector<uint8_t> & busy = g.lru.busy;
++        if (slots == nullptr || slots[e] >= g.n_slots || busy[slots[e]]) {
+             return 0;
+         }
+         int64_t n = 1;
+-        while (e + n <= last && slots[e + n] < g.n_slots && slots[e + n] == slots[e] + n) {
++        while (e + n <= last && slots[e + n] < g.n_slots && slots[e + n] == slots[e] + n && !busy[slots[e + n]]) {
+             n++;
+         }
+ 
+@@ -2494,8 +3144,16 @@ struct llama_moe_cache::impl {
+         const int64_t n_tokens = ggml_nelements(sel)/n_used;
+ 
+         ids.resize(ggml_nelements(sel));
+-        ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
++        const int64_t t_0 = ggml_time_us(); // Vertex: tempi per il registro
++        const bool sel_shared = reader && reader->is_shared(backend, sel);
++        if (!sel_shared) {
++            ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
++        }
+         ggml_backend_synchronize(backend);
++        if (sel_shared) {
++            memcpy(ids.data(), sel->data, ggml_nbytes(sel));
++        }
++        const int64_t t_1 = ggml_time_us();
+ 
+         if (trace != nullptr) {
+             write_trace(il, n_used);
+@@ -2509,6 +3167,15 @@ struct llama_moe_cache::impl {
+             return (size_t) (acc >> 16);
+         };
+         size_t n_hit = 0;
++        if (is_shared(l.ig)) {
++            early_settle(pil, ids);
++            // le letture lasciate a meta' occupano posti: se potrebbero mancare, si aspetta che finiscano
++            const size_t n_late = std::count_if(early_late.begin(), early_late.end(), [&](const early_expert & x) { return x.ig == l.ig; });
++            if (n_late > 0 && n_late + std::min<size_t>(ids.size(), g.lru.n_expert) > (size_t) g.lru.n_slots) {
++                reader->early_drain();
++                early_free_late();
++            }
++        }
+         if (!g.lru.plan(pil, ids.data(), ids.size(), n_tokens, n_used, n_zero, n_cpu, fills, cpu, n_hit)) {
+             GGML_ABORT("the MoE cache is too small for the experts selected in layer %d", il);
+         }
+@@ -2559,19 +3226,60 @@ struct llama_moe_cache::impl {
+             }
+         }
+ 
++        // Vertex: degli esperti letti in anticipo mancano forse alcune parti
++        for (const early_expert & x : early) {
++            reader->early_missing(x.i0, x.i1, uploads);
++        }
++        size_t n_early = 0;
++        const bool letti = !uploads.empty() || !early.empty();
+         if (!uploads.empty()) {
+             reader->upload(backend, uploads);
+             uploads.clear();
+         }
++        if (!early.empty()) {
++            for (const early_expert & x : early) {
++                reader->early_wait(x.i0, x.i1, uploads);
++                n_early++;
++                for (const ggml_tensor * w : l.experts) {
++                    bytes += w->nb[2];
++                }
++            }
++            if (!uploads.empty()) { // letture fallite
++                reader->upload(backend, uploads);
++                uploads.clear();
++            }
++            n_hit -= early.size();
++            early.clear();
++            if (reader->awake) {
++                reader->awake->keep(30*1000);
++            }
++        }
+ 
+         stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
++        const int64_t t_2 = ggml_time_us();
++        st.t_wait += t_1 - t_0;
++        st.t_read += t_2 - t_1;
++        st.n_copy++;
++        st.n_read += letti;
++        if (st.t_last > 0 && t_0 - st.t_last < 50000) {
++            st.t_other += t_0 - st.t_last;
++        }
++        st.t_last = t_2;
+         st.hits   += n_hit;
+-        st.misses += fills.size() + cpu.size();
++        st.misses += fills.size() + cpu.size() + n_early;
++        st.early  += n_early;
+         st.cpu    += cpu.size();
+         st.bytes  += bytes;
+ 
+         // the next copy synchronizes the backend before it changes the slot map again
+-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        if (sel_shared && reader->is_shared(backend, dst)) {
++            memcpy(dst->data, l.slot_map->data, ggml_nbytes(l.slot_map)); // la scheda e' ferma: ha appena finito il blocco precedente
++        } else {
++            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        }
++        if (const ggml_tensor * t = lookup->src[2]; t != nullptr && sel_shared && reader->ok && reader->is_shared(backend, t)) {
++            early_read(lookup->op_params[LLAMA_MOE_CACHE_NEXT_LAYER], t, pil, n_tokens);
++        }
+ 
+         return true;
+     }
+@@ -2975,6 +3683,8 @@ struct llama_moe_cache::impl {
+             }
+             LLAMA_LOG_INFO("llama_moe_cache: %s: hits = %zu, misses = %zu (%zu on the CPU), hit rate = %.2f%%, uploaded = %.2f MiB\n",
+                 name, st.hits, st.misses, st.cpu, 100.0*st.hits/n, st.bytes/1024.0/1024.0);
++            LLAMA_LOG_INFO("llama_moe_cache: %s: tempi: %lld strati, %lld con letture, %.0f%% dei mancanti in anticipo, attesa scheda %.0f ms, lettura %.0f ms, resto %.0f ms\n",
++                name, (long long) st.n_copy, (long long) st.n_read, 100.0*st.early/std::max<size_t>(1, st.misses), st.t_wait/1000.0, st.t_read/1000.0, st.t_other/1000.0);
+         };
+         log("ubatch <= 8", stats_small);
+         log("ubatch  > 8", stats_large);
+@@ -2983,6 +3693,12 @@ struct llama_moe_cache::impl {
+         }
+         if (reader) {
+             LLAMA_LOG_INFO("llama_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
++            if (reader->early_bytes > 0) {
++                LLAMA_LOG_INFO("llama_moe_cache: tempi: letti in anticipo %.0f MiB, usati %.0f\n", reader->early_bytes/1024.0/1024.0, reader->early_used/1024.0/1024.0);
++            }
++            if (reader->awake) {
++                LLAMA_LOG_INFO("llama_moe_cache: tempi: scheda tenuta sveglia con %zu lavori\n", reader->awake->n_jobs.load());
++            }
+         }
+         for (const device & d : devices) {
+             if (d.borrow.ig >= 0) {
+@@ -3036,10 +3752,25 @@ void llama_moe_cache::set_matmul_backend(const llm_graph_context & g, ggml_tenso
+     ggml_backend_sched_set_tensor_backend(g.sched, mm, backend);
+ }
+ 
++uint32_t llama_moe_cache::split_size(uint32_t n_tokens, uint32_t n_ubatch) const {
++    return pimpl->split_size(n_tokens, n_ubatch);
++}
++
++bool llama_moe_cache::wants_scores(int32_t il, int64_t n_tokens) const {
++    return pimpl->wants_scores(il, n_tokens);
++}
++
++void llama_moe_cache::set_scores(int32_t il, ggml_tensor * scores) const {
++    pimpl->next_scores = { il, scores };
++}
++
+ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const {
+     const int32_t il = layer.il;
+     ggml_context * ctx0 = g.ctx0;
+ 
++    // Vertex: valgono solo per questo strato, anche se poi non legge dalla cache
++    const auto next_scores = std::exchange(pimpl->next_scores, {});
++
+     bool needs_cache = false;
+     for (const ggml_tensor * w : { layer.up_exps, layer.gate_exps, layer.down_exps, layer.gate_up_exps }) {
+         needs_cache = needs_cache || llama_moe_cache_needs_cache(w);
+@@ -3163,6 +3894,12 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+     ggml_backend_sched_set_tensor_backend(g.sched, slots, pimpl->backend(il));
+     g.cb(slots, "ffn_moe_slots", il);
+ 
++    // Vertex: la richiesta dei posti porta con se' i punteggi previsti del prossimo strato, cosi' la callback li trova gia' calcolati
++    if (next_scores.t != nullptr) {
++        slots->src[2] = next_scores.t;
++        slots->op_params[impl::LLAMA_MOE_CACHE_NEXT_LAYER] = next_scores.il; // lo strato previsto: get_rows non usa parametri
++    }
++
+     pimpl->layers[il].n_used = (int32_t) selected_experts->ne[0];
+ 
+     // add the lookup now: the transform of a Hadamard-folded expert reads host weights and would start its split first
+@@ -3337,6 +4074,9 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_moe_cache::memory_breakdown()
+     }
+     if (pimpl->reader) {
+         for (const auto & [backend, st] : pimpl->reader->stages) {
++            if (!st.buf) {
++                continue; // Vertex: con la memoria unica non c'e' appoggio
++            }
+             res[ggml_backend_buffer_get_type(st.buf.get())] += ggml_backend_buffer_get_size(st.buf.get());
+         }
+     }
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 744245d..4dee5ff 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -78,6 +78,14 @@ public:
+     //    returns no slots if the layer does not read its experts from the cache for this ubatch
+     llama_moe_cache_lookup build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const;
+ 
++    // Vertex: lettura in anticipo. Se wants_scores, il grafo calcola prima di uno strato i punteggi previsti [n_expert, n_tokens]
++    // di quello dopo (il) e li consegna con set_scores prima di build_lookup: i suoi esperti si leggono mentre la scheda calcola.
++    bool wants_scores(int32_t il, int64_t n_tokens) const;
++    void set_scores(int32_t il, ggml_tensor * scores) const;
++
++    // Vertex: in blocchi di quante parole conviene leggere n_tokens parole (al massimo n_ubatch), vedi llama_context::decode
++    uint32_t split_size(uint32_t n_tokens, uint32_t n_ubatch) const;
++
+     // 2. the experts of a layer with slots, from the cache and from the host experts: [n_embd, n_expert_used, n_tokens]
+     // calls build synchronously; does not retain user_data
+     ggml_tensor * build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
+diff --git a/src/models/inkling2-loop.cpp b/src/models/inkling2-loop.cpp
+index bfcac25..a59b4c0 100644
+--- a/src/models/inkling2-loop.cpp
++++ b/src/models/inkling2-loop.cpp
+@@ -86,6 +86,7 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+ 
+     for (int il = 0; il < start; ++il) {
+         res->t_layer_inp[visit++] = cur;
++        next = { il + 1 };
+         cur = build_layer(il, il, cur, blocks);
+     }
+ 
+@@ -102,20 +103,32 @@ llama_model_inkling2_loop::graph::graph(const llm_graph_params & params) : llama
+             cur = prelude;
+             blocks = prelude_blocks;
+         }
++        ggml_tensor * messages = pass > 0 ? mix(bank, bank_out, m.loop_layers[0].msg_query, m.n_phys + (pass - 1)*(end - start)) : nullptr;
+         for (int ip = start; ip < end; ++ip) {
+             const int il = pass == 0 ? ip : m.n_phys + (pass - 1)*(end - start) + (ip - start);
+             res->t_layer_inp[visit++] = cur;
++            if (ip + 1 < end) {
++                next = { il + 1 };
++                if (pass > 0) {
++                    next.loop     = &m.loop_layers[ip + 1 - start];
++                    next.messages = mix(bank, bank_out, next.loop->msg_query, il + 1);
++                }
++            } else {
++                // il primo strato del passaggio successivo dipende da tutto questo passaggio: nessuna stima
++                next = { pass + 1 == m.n_passes && end < m.n_phys ? end : -1 };
++            }
+             if (pass == 0) {
+                 cur = build_layer(il, ip, cur, blocks);
+                 continue;
+             }
+-            const auto & loop = m.loop_layers[ip - start];
+-            cur = build_layer(il, ip, cur, blocks, mix(bank, bank_out, loop.msg_query, il), &loop);
++            cur = build_layer(il, ip, cur, blocks, messages, &m.loop_layers[ip - start]);
++            messages = next.messages;
+         }
+     }
+ 
+     for (int il = end; il < m.n_phys; ++il) {
+         res->t_layer_inp[visit++] = cur;
++        next = { il + 1 < m.n_phys ? il + 1 : -1 };
+         cur = build_layer(il, il, cur, blocks);
+     }
+     GGML_ASSERT(visit == n_layer);
+diff --git a/src/models/inkling2.cpp b/src/models/inkling2.cpp
+index fca9273..7a6849c 100644
+--- a/src/models/inkling2.cpp
++++ b/src/models/inkling2.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ #include "../llama-memory-hybrid-iswa.h"
+ 
+ void llama_model_inkling2::load_arch_hparams(llama_model_loader & ml) {
+@@ -323,6 +324,34 @@ ggml_tensor * llama_model_inkling2::graph::build_inputs() {
+     return cur;
+ }
+ 
++// Vertex: quali esperti scegliera' il prossimo strato, stimato dallo stato prima dell'FFN di questo. Serve solo a leggerli prima,
++// non entra nei calcoli. Non quando qualcuno osserva i calcoli (llama-imatrix): conterebbe due volte i pesi del prossimo strato.
++void llama_model_inkling2::graph::predict_next(const std::vector<ggml_tensor *> & blocks, ggml_tensor * cur) {
++    if (next.il < 0 || moe_cache == nullptr || cparams.cb_eval != nullptr || !moe_cache->wants_scores(next.il, n_tokens)) {
++        return;
++    }
++    const auto & layer = model.layers[next.il];
++
++    cur = mix_query(mix(blocks, cur, layer.ffn_res_query, next.il), 0);
++    if (next.messages) {
++        cur = control(cur, mix_query(next.messages, LOOP_CTRL_FFN), *next.loop, LOOP_CTRL_FFN);
++    }
++    if (n_tokens > 128) {
++        // in un blocco grande bastano 128 token, a intervalli regolari
++        const int64_t step = n_tokens/128;
++        cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, n_embd, n_tokens/step, cur->nb[1]*step, 0));
++    }
++    cur = build_norm(cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, next.il);
++
++    ggml_tensor * scores = ggml_sigmoid(ctx0, build_lora_mm(layer.ffn_gate_inp, cur));
++    if (layer.ffn_exp_probs_b) {
++        scores = ggml_add(ctx0, scores, layer.ffn_exp_probs_b);
++    }
++    cb(scores, "ffn_moe_scores_next", next.il);
++    ggml_build_forward_expand(gf, scores);
++    moe_cache->set_scores(next.il, scores);
++}
++
+ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tensor * cur, std::vector<ggml_tensor *> & blocks,
+         ggml_tensor * messages, const loop_layer * loop) {
+     GGML_ASSERT(!messages == !loop);
+@@ -440,6 +469,8 @@ ggml_tensor * llama_model_inkling2::graph::build_layer(int il, int ip, ggml_tens
+     ggml_tensor * ffn_inp = cur;
+     cb(ffn_inp, "ffn_inp", il);
+ 
++    predict_next(blocks, ffn_inp);
++
+     // MoE
+     cur = mix_query(mix(blocks, cur, layer.ffn_res_query, il), 0);
+     if (messages) {
+@@ -509,6 +540,7 @@ llama_model_inkling2::graph::graph(const llm_graph_params & params) : llm_graph_
+     for (int il = 0; il < n_layer; ++il) {
+         // DSpark target features: the partial block at the layer input
+         res->t_layer_inp[il] = cur;
++        next = { il + 1 < n_layer ? il + 1 : -1 };
+         cur = build_layer(il, il, cur, blocks);
+     }
+ 
+diff --git a/src/models/models.h b/src/models/models.h
+index 8a27c7a..2d568bf 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2791,6 +2791,14 @@ struct llama_model_inkling2 : public llama_model_base {
+                 ggml_tensor * messages = nullptr, const loop_layer * loop = nullptr);
+         void build_output(ggml_tensor * cur, const std::vector<ggml_tensor *> & blocks);
+ 
++        // Vertex: lo strato che si calcola dopo quello in costruzione, per stimare quali esperti scegliera' (il < 0: nessuna stima)
++        struct next_visit {
++            int                il       = -1;
++            ggml_tensor      * messages = nullptr;
++            const loop_layer * loop     = nullptr;
++        } next;
++        void predict_next(const std::vector<ggml_tensor *> & blocks, ggml_tensor * cur);
++
+         llm_graph_input_mem_hybrid_iswa_rel * inp  = nullptr;
+         llm_graph_input_rs                  * recr = nullptr;
+ 
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index 3a653fe..f674ae3 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ #include "llama-impl.h"
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
+@@ -604,6 +605,23 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+                 il);
+         cur = ffn_mix.cur;
+ 
++        // Vertex: quali esperti scegliera' il prossimo strato, stimato da qui. Serve solo a leggerli prima, non entra nei calcoli.
++        // Non quando qualcuno osserva i calcoli (llama-imatrix): conterebbe due volte i pesi del prossimo strato.
++        if (moe_cache != nullptr && cparams.cb_eval == nullptr && il + 1 < n_layer && model.layers[il + 1].ffn_gate_inp != nullptr && moe_cache->wants_scores(il + 1, res_hc->ne[2])) {
++            const auto & next = model.layers[il + 1];
++            ggml_tensor * res_s = res_hc;
++            if (res_hc->ne[2] > 128) {
++                // in un blocco grande bastano 128 token, a intervalli regolari
++                const int64_t step = res_hc->ne[2]/128;
++                res_s = ggml_cont(ctx0, ggml_view_3d(ctx0, res_hc, res_hc->ne[0], res_hc->ne[1], res_hc->ne[2]/step, res_hc->nb[1], res_hc->nb[2]*step, 0));
++            }
++            const hc_mix mix = build_hc_mix(res_s, next.hc_ffn_norm, next.hc_ffn_down, next.hc_ffn_up, next.hc_ffn_inject, next.hc_ffn_down_inject, il + 1);
++            ggml_tensor * scores = build_lora_mm(next.ffn_gate_inp, mix.cur);
++            cb(scores, "ffn_moe_scores_next", il);
++            ggml_build_forward_expand(gf, scores);
++            moe_cache->set_scores(il + 1, scores);
++        }
++
+         cur = build_layer_ffn(cur, il);
+         cb(cur, "ffn_out", il);
+ 
+diff --git a/tests/test-llama-archs.cpp b/tests/test-llama-archs.cpp
+index 1004c01..0c3fc72 100644
+--- a/tests/test-llama-archs.cpp
++++ b/tests/test-llama-archs.cpp
+@@ -261,6 +261,21 @@ static ggml_backend_buffer_type_t non_host_buffer_type() {
+     return &buft;
+ }
+ 
++// Vertex: carica dal percorso invece che dal file gia' aperto, cosi' si prova anche la lettura diretta degli esperti
++#ifdef __APPLE__
++#include <fcntl.h>
++#endif
++static llama_model * vertex_load_path(FILE * file, llama_model_params params) {
++#ifdef __APPLE__
++    char path[1024];
++    if (getenv("LLAMA_MOE_CACHE_DIRECT_IO") != nullptr && fcntl(fileno(file), F_GETPATH, path) != -1) {
++        params.load_mode = LLAMA_LOAD_MODE_MMAP;
++        return llama_model_load_from_file(path, params);
++    }
++#endif
++    return llama_model_load_from_file_ptr(file, params);
++}
++
+ static bool supports_moe_cache(ggml_backend_dev_t dev) {
+     ggml_init_params params = {
+         /*.mem_size   =*/ 8*ggml_tensor_overhead(),
+@@ -282,9 +297,10 @@ static bool host_experts_test(const llm_arch arch) {
+     switch (arch) {
+         case LLM_ARCH_DEEPSEEK2:
+         case LLM_ARCH_INKLING2_LOOP:
++        case LLM_ARCH_QWEN4EXP:
+             return true;
+         default:
+-            return false;
++            return getenv("VERTEX_TEST_TUTTI") != nullptr; // Vertex: ogni modello a esperti, non solo questi
+     }
+ }
+ 
+@@ -1107,7 +1123,7 @@ static llama_model_ptr get_model(
+     tensor_data_params tensor_params = { seed, stdev, pos_invariant };
+     llama_model_ptr model(gguf_ctx != nullptr ?
+         llama_model_init_from_user(gguf_ctx, set_tensor_data, &tensor_params, model_params) :
+-        llama_model_load_from_file_ptr(file, model_params));
++        vertex_load_path(file, model_params));
+     if (!model) {
+         throw std::runtime_error("failed to create llama model");
+     }
+@@ -1130,9 +1146,9 @@ static std::pair<llama_model_ptr, llama_context_ptr> get_model_and_ctx(
+     }
+     if (moe_cache_size > 0) {
+         // the MoE cache is only used for small ubatches
+-        ctx_params.moe_cache_size = moe_cache_size;
++        ctx_params.moe_cache_size = moe_cache_size*(getenv("VERTEX_TEST_CACHE") ? atoi(getenv("VERTEX_TEST_CACHE")) : 1);
+         ctx_params.moe_cache_cpu_share = moe_cache_cpu_share;
+-        ctx_params.n_ubatch = 2;
++        ctx_params.n_ubatch = getenv("VERTEX_TEST_UB") ? atoi(getenv("VERTEX_TEST_UB")) : 2;
+     }
+ 
+     llama_context_ptr lctx(llama_init_from_model(model.get(), ctx_params));
+@@ -1815,7 +1831,7 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
+                         // the k-pool layout is updated in place when drafts are rejected
+                         // TODO: the meta backend aborts with n_rs_seq > 0 (view of permuted tensor not implemented)
+                         if ((arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_GLM5_NEXT || arch == LLM_ARCH_GLM_LOOP ||
+-                                 arch == LLM_ARCH_NEMOCHONK) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR) {
++                                 arch == LLM_ARCH_NEMOCHONK) && dc.split_mode != LLAMA_SPLIT_MODE_TENSOR && dc.experts != non_host_experts_overrides) {
+                             const double nmse_rollback = check_draft_rollback(model_and_ctx_dev.first.get(), tokens, logits_dev);
+                             if (!(nmse_rollback <= 1e-4)) {
+                                 if (test_ok) {
+diff --git a/tools/fit-params/fit-params.cpp b/tools/fit-params/fit-params.cpp
+index 99082e5..5f07d52 100644
+--- a/tools/fit-params/fit-params.cpp
++++ b/tools/fit-params/fit-params.cpp
+@@ -23,6 +23,12 @@ int llama_fit_params(int argc, char ** argv) {
+         return 1;
+     }
+ 
++    // Vertex: come llama-server, che chiede le probabilita' solo per l'ultima parola: altrimenti la memoria stimata e' molto piu' di quella vera
++    if (params.fit_params_print) {
++        params.n_outputs_max         = params.n_parallel;
++        params.n_outputs_max_per_seq = 1;
++    }
++
+     llama_backend_init();
+     llama_numa_init(params.numa);
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 0be126f..84becde 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3151,12 +3151,14 @@ private:
+         }
+         const uint32_t magic   = SLOT_CKPT_MAGIC;
+         const uint32_t version = SLOT_CKPT_VERSION;
+-        const uint32_t count   = (uint32_t) slot.prompt.checkpoints.size();
++        // Vertex: only the last two checkpoints go to disk, the start of the last question and the end of the text. After a restore
++        //           the next message continues from one of them: the older ones would only make the file larger.
++        const uint32_t count = std::min<uint32_t>(2, slot.prompt.checkpoints.size());
+         ckpt_write(ofs, &magic,   sizeof(magic),   n_written);
+         ckpt_write(ofs, &version, sizeof(version), n_written);
+         ckpt_write(ofs, &count,   sizeof(count),   n_written);
+-        for (const auto & ckpt : slot.prompt.checkpoints) {
+-            const auto & cur = *ckpt;
++        for (auto it = std::prev(slot.prompt.checkpoints.end(), count); it != slot.prompt.checkpoints.end(); ++it) {
++            const auto & cur = **it;
+             ckpt_write(ofs, &cur.n_tokens, sizeof(cur.n_tokens), n_written);
+             ckpt_write(ofs, &cur.pos_min,  sizeof(cur.pos_min),  n_written);
+             ckpt_write(ofs, &cur.pos_max,  sizeof(cur.pos_max),  n_written);
+@@ -3972,6 +3974,7 @@ private:
+         int32_t n_batch = llama_n_batch(ctx_tgt);
+         for (int32_t off = 0; off < batch.size(); off = off_next) {
+             const int32_t n_tokens = std::min(n_batch, batch.size() - off);
++            const int64_t t_step = ggml_time_us(); // Vertex
+             try {
+                 scoped_timer t(t_decode, n_decode);
+                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
+@@ -4006,6 +4009,30 @@ private:
+                 abort_all_slots("post_decode() failed: " + std::string(e.what()));
+                 break; // stop any further processing
+             }
++            vertex_pause(ggml_time_us() - t_step);
++        }
++    }
++
++    // Vertex: il ritmo, per i portatili. Dopo ogni passo ci si ferma in proporzione al tempo di lavoro, cosi' il computer scalda meno.
++    // VERTEX_RITMO e' un file con la percentuale di tempo al lavoro (20-100): si rilegge ogni secondo, quindi cambia anche a meta' risposta.
++    int     pace      = 100;
++    int64_t pace_read = 0;
++
++    void vertex_pause(int64_t t_work) {
++        static const char * file = getenv("VERTEX_RITMO");
++        if (file == nullptr || *file == '\0') {
++            return;
++        }
++        const int64_t now = ggml_time_us();
++        if (pace_read == 0 || now - pace_read > 1000000) {
++            pace_read = now;
++            std::ifstream in(file);
++            int v = 100;
++            pace = in >> v ? std::clamp(v, 20, 100) : 100;
++        }
++        if (pace < 100) {
++            // al massimo due secondi: una richiesta interrotta non deve aspettare
++            std::this_thread::sleep_for(std::chrono::microseconds(std::min<int64_t>(2000000, t_work*(100 - pace)/pace)));
+         }
+     }
+ 
+@@ -4889,6 +4916,10 @@ private:
+ 
+                             bool should_break = false;
+                             for (int offset : checkpoint_offsets) {
++                                // Vertex: with room for two, keep the start and the end of the question, not one block before the end
++                                if (offset != 4 && params_base.n_ctx_checkpoints <= 2) {
++                                    continue;
++                                }
+                                 const int n_last = std::min(n_batch, offset);
+                                 if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
+                                     should_break = true;
+@@ -4906,7 +4937,8 @@ private:
+ 
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+ 
+-                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
++                    // Vertex: with room for two checkpoints, only the last few tokens count as the end of the prompt
++                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + (params_base.n_ctx_checkpoints <= 2 ? 1 : n_ubatch);
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+@@ -4956,6 +4988,13 @@ private:
+                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
+                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
+ 
++                    // Vertex: with room for two, no new checkpoint if there is one just before: going back there costs a few tokens,
++                    //           and a checkpoint takes as much memory as the whole window of the model
++                    if (do_checkpoint && params_base.n_ctx_checkpoints <= 2 && !slot.prompt.checkpoints.empty()) {
++                        const int64_t before = n_tokens_start - slot.prompt.checkpoints.back()->n_tokens;
++                        do_checkpoint = before < 0 || before > 32;
++                    }
++
+                     // note: we create the checkpoint before calling llama_decode(), so the current batch is not
+                     //       yet processed and therefore it is not part of the checkpoint.
+                     if (do_checkpoint) {

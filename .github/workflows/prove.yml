@@ -1,0 +1,44 @@
+# Prove su un Mac vero di GitHub. Partono solo a mano, per non consumare i minuti gratuiti.
+name: prove
+on:
+  workflow_dispatch:
+    inputs:
+      modello:
+        description: "Modello da far rispondere (inkling, qwen4...). Vuoto: nessuno"
+        default: ""
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npm test
+      - name: Pacchetto
+        run: node pacchetto/crea.mjs mac "$RUNNER_TEMP/p"
+      - name: Avvio dal pacchetto, senza il Node del sistema
+        run: |
+          mkdir "$RUNNER_TEMP/estratto"; ditto -x -k "$RUNNER_TEMP"/p/Vertex-*-mac.zip "$RUNNER_TEMP/estratto"; cd "$RUNNER_TEMP/estratto/Vertex"; ls -la
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin; ! command -v node
+          ./vertex.command motore installa
+          ./vertex.command controlla
+          ./vertex.command server & sleep 5
+          curl -sf -H "x-vertex: 1" http://127.0.0.1:47800/api/state | head -c 600
+      - uses: actions/upload-artifact@v4
+        with: { name: pacchetto-mac, path: "${{ runner.temp }}/p/*.zip", retention-days: 5, compression-level: 0 }
+      - name: Risposta di un modello
+        if: inputs.modello != ''
+        timeout-minutes: 14
+        env: { MODELLO: "${{ inputs.modello }}" }
+        run: |
+          # Scrive a che punto e' ogni 20 secondi: se il tempo finisce prima, si vede dove si era fermato.
+          cd "$RUNNER_TEMP/estratto/Vertex"; pkill -f bin/vertex.js || true; D="$HOME/Library/Application Support/Vertex"
+          ./vertex.command modelli scarica "$MODELLO" > scarica.txt 2>&1 & p=$!
+          while kill -0 $p 2>/dev/null; do sleep 20; echo "$(date +%T) $(tail -c 60 scarica.txt | tr '\r' ' ')"; done
+          (./vertex.command -p "Quanto fa 12*12? Rispondi solo con il numero." --modello "$MODELLO" > risposta.txt 2>&1; echo "uscita $?" >> risposta.txt) & p=$!
+          for i in $(seq 1 18); do sleep 20; kill -0 $p 2>/dev/null || break; echo "$(date +%T) cpu e memoria: $(ps -axo %cpu,rss,comm | grep llama-server | head -1 | cut -c1-20) | $(tail -1 "$D/logs/motore.log" 2>/dev/null | cut -c1-160)"; done
+          echo "--- risposta"; cat risposta.txt; echo "--- motore"; grep -iE "moe|cache|buffer size|offload|n_ctx|timing|tokens per|error|warn|gpu name|family" "$D/logs/motore.log" | tail -70; vm_stat | head -8

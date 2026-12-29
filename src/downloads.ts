@@ -1,0 +1,107 @@
+// Modelli e motore: tutto ciò che serve per partire, senza altri programmi.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import path from "node:path";
+import { DIRS } from "./config.ts";
+import { sistema } from "./sistema/index.ts";
+import { catalogo, MEMORIA, type Bozza } from "./consigli.ts";
+
+// Versione provata di llama.cpp, con le impronte dei file ufficiali.
+export const BUILD = { v: "b13718", files: sistema.motore.files };
+
+const folder = (repo: string) => path.join(DIRS.models, repo.split("/")[1].replace(/-GGUF$/i, ""));
+/** I DFlash si riconoscono dal nome; gli altri sono modelli normali, e senza una cartella a parte finirebbero nell'elenco. */
+const bozzaAt = (repo: string, b: Bozza) => path.join(folder(repo), /dflash/i.test(b.file) ? "" : "bozze", path.basename(b.file));
+/** Stato dei modelli da mostrare: pronti (anche se li ha scaricati un altro programma), incompleti o da scaricare. "presi": GB già sul disco di un download a metà. */
+export function catalogState(have: { path: string }[], nostro = true, gb = MEMORIA) {
+  return catalogo(gb, nostro).map(c => { const f = path.basename(c.files[0]), at = have.find(m => path.basename(m.path) === f), miss = at && path.dirname(at.path) === folder(c.repo) ? [...c.files.map(x => path.join(folder(c.repo), path.basename(x))), ...(c.bozza ? [bozzaAt(c.repo, c.bozza)] : [])].filter(x => !fs.existsSync(x)) : []; const peso = (f: string) => { for (const p of [f, f + ".part"]) try { return fs.statSync(p).size; } catch {} return 0; };
+    return { ...c, state: !at ? "assente" : miss.length ? "incompleto" : "pronto", presi: at && !miss.length ? c.gb : c.files.reduce((s, x) => s + peso(path.join(folder(c.repo), path.basename(x))), 0) / 1e9 }; });
+}
+export interface Job { id: string; name: string; done: number; total: number; state: "scarico" | "verifico" | "fatto" | "errore" | "fermo"; error?: string }
+export const jobs = new Map<string, Job & { ac: AbortController }>();
+export const jobList = (): Job[] => [...jobs.values()].map(({ ac: _a, ...j }) => j);
+
+/** Una richiesta che segue i rinvii. Non si usa fetch: con i file grandi si ferma a 3-5 MB/s dove questa, e curl, arrivano a 100 (misurato con Node 26 e Hugging Face). */
+const richiesta = (url: string, headers: Record<string, string>, signal: AbortSignal, giri = 5) => new Promise<http.IncomingMessage>((ok, no) => {
+  const r = (url.startsWith("https:") ? https : http).get(url, { headers: { "user-agent": "vertex", ...headers }, signal }, x => {
+    const via = x.headers.location; if (!via || x.statusCode! < 300 || x.statusCode! > 399) return ok(x);
+    x.resume(); const poi = new URL(via, url).href; if (!giri || url.startsWith("https:") && !poi.startsWith("https:")) return no(new Error("rinvio non valido")); richiesta(poi, headers, signal, giri - 1).then(ok, no);
+  }); r.on("error", no);
+});
+/** Scarica con ripresa: se la connessione cade o si chiude il programma, riparte da dove era. */
+export async function fetchFile(url: string, dest: string, sha: string | undefined, onBytes: (n: number) => void, signal?: AbortSignal, onCheck?: () => void, muta = 60000) {
+  const part = dest + ".part"; fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (fs.existsSync(dest)) { onBytes(fs.statSync(dest).size); return; }
+  let have = fs.existsSync(part) ? fs.statSync(part).size : 0; onBytes(have);
+  for (let tries = 0; ; ) {
+    // Una connessione che resta muta senza cadere si riapre: da sola aspetterebbe cinque minuti.
+    const fermo = new AbortController(), orologio = setTimeout(() => fermo.abort(new Error("la connessione è rimasta ferma")), muta);
+    try {
+      const r = await richiesta(url, have ? { range: `bytes=${have}-` } : {}, signal ? AbortSignal.any([signal, fermo.signal]) : fermo.signal), stato = r.statusCode!;
+      if (stato === 416) { r.destroy(); break; }
+      if (stato < 200 || stato > 299) { r.destroy(); throw Object.assign(new Error(`download non riuscito (${stato})`), { fatal: stato < 500 && stato !== 429 }); }
+      if (have && stato !== 206) { onBytes(-have); have = 0; }
+      const out = fs.createWriteStream(part, { flags: have ? "a" : "w", highWaterMark: 4 << 20 }); let bad: Error | undefined; out.on("error", e => { bad = e; });
+      try { for await (const c of r) { if (bad) throw bad; orologio.refresh(); have += c.length; onBytes(c.length); tries = 0; if (!out.write(c)) await new Promise<void>(k => { const via = () => { out.off("drain", via); out.off("error", via); k(); }; out.on("drain", via); out.on("error", via); }); } }
+      finally { await new Promise<void>(k => out.end(() => k())); have = fs.existsSync(part) ? fs.statSync(part).size : 0; }
+      break;
+    } catch (e: any) { if (signal?.aborted || e.fatal || /ENOSPC/.test(e.code || "") || ++tries > 6) throw fermo.signal.aborted ? fermo.signal.reason : e; await new Promise(k => setTimeout(k, 1000 * tries)); } finally { clearTimeout(orologio); }
+  }
+  if (sha) {
+    onCheck?.(); const h = crypto.createHash("sha256"); for await (const c of fs.createReadStream(part, { highWaterMark: 4 << 20 })) { signal?.throwIfAborted(); h.update(c); }
+    if (h.digest("hex") !== sha) { fs.rmSync(part, { force: true }); throw new Error("file danneggiato: impronta non corrispondente, riprova"); }
+  }
+  fs.renameSync(part, dest);
+}
+
+/** Elenco dei file GGUF di un repository Hugging Face, con dimensione e impronta. */
+export async function repoFiles(repo: string): Promise<{ path: string; size: number; sha?: string }[]> {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("scrivi il repository come autore/nome");
+  const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main?recursive=true`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(r.status === 404 || r.status === 401 ? "repository non trovato" : "Hugging Face ha risposto " + r.status);
+  return (await r.json() as any[]).filter(f => f.type === "file" && /\.gguf$/i.test(f.path)).map(f => ({ path: f.path, size: f.size, sha: f.lfs?.oid }));
+}
+export async function downloadModel(repo: string, files: string[], name: string, bozza?: Bozza): Promise<Job> {
+  const id = repo + "|" + files[0], old = jobs.get(id); if (old && (old.state === "scarico" || old.state === "verifico")) return old;
+  const pick = async (from: string, names: string[], to: (f: string) => string) => { const all = await repoFiles(from); return names.map(f => { const x = all.find(y => y.path === f); if (!x) throw new Error("file non trovato: " + f); return { ...x, repo: from, dest: to(f) }; }); };
+  const list = [...await pick(repo, files, f => path.join(folder(repo), path.basename(f))), ...(bozza ? await pick(bozza.repo, [bozza.file], () => bozzaAt(repo, bozza)) : [])];
+  const total = list.reduce((s, f) => s + f.size, 0), free = fs.statfsSync(DIRS.data), have = list.reduce((s, f) => { for (const p of [f.dest, f.dest + ".part"]) if (fs.existsSync(p)) return s + fs.statSync(p).size; return s; }, 0);
+  if (free.bavail * free.bsize < total - have + 5e9) throw new Error(`spazio su disco insufficiente: servono ${((total - have) / 1e9).toFixed(0)} GB più un margine di 5`);
+  const job = { id, name, done: 0, total, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
+  const riposa = sistema.sveglio(); (async () => {
+    try { for (const f of list) { job.state = "scarico"; await fetchFile(`https://huggingface.co/${f.repo}/resolve/main/${f.path.split("/").map(encodeURIComponent).join("/")}`, f.dest, f.sha, n => { job.done += n; }, job.ac.signal, () => { job.state = "verifico"; }); } job.state = "fatto"; }
+    catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = job.ac.signal.aborted ? undefined : (e as Error).message; } finally { riposa(); }
+  })(); return job;
+}
+
+/** Il pacchetto da scaricare porta con sé il motore di Vertex già compilato e le librerie di Microsoft, che su un Windows appena installato mancano.
+ *  Le librerie NVIDIA (550 MB) sono le stesse del motore ufficiale: si collegano, senza occupare altro spazio. */
+export const PACCHETTO = path.join(import.meta.dirname, "..", "motore", "pronto");
+export function completaMotore(da = PACCHETTO, engine = DIRS.engine): string[] {
+  // Dove il motore non prende librerie da quello ufficiale (Mac) si usa da dov'è: vedi PLACES in llama.ts.
+  const uff = path.join(engine, BUILD.v), fatti: string[] = []; if (da === PACCHETTO && !sistema.librerie.length) return fatti; if (!fs.existsSync(da) || !fs.existsSync(path.join(uff, sistema.server))) return fatti;
+  const comuni = path.join(da, "comuni"), dll = fs.existsSync(comuni) ? fs.readdirSync(comuni) : []; for (const f of dll) if (!fs.existsSync(path.join(uff, f))) fs.copyFileSync(path.join(comuni, f), path.join(uff, f));
+  for (const v of fs.readdirSync(da).filter(x => /^vertex-\d+$/.test(x))) {
+    const dest = path.join(engine, v), tmp = dest + ".tmp"; if (fs.existsSync(path.join(dest, sistema.server))) continue; fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(path.join(da, v), tmp, { recursive: true }); for (const f of dll) fs.copyFileSync(path.join(comuni, f), path.join(tmp, f));
+    for (const f of sistema.librerie) try { fs.linkSync(path.join(uff, f), path.join(tmp, f)); } catch { fs.copyFileSync(path.join(uff, f), path.join(tmp, f)); } // il collegamento non riesce su dischi non NTFS
+    fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(tmp, dest); fatti.push(v);
+  }
+  return fatti;
+}
+export async function installEngine(say: (s: string) => void = () => {}): Promise<Job> {
+  const id = "motore", old = jobs.get(id), dir = path.join(DIRS.engine, BUILD.v); if (old && old.state === "scarico") return old;
+  const job = { id, name: "Motore llama.cpp " + BUILD.v, done: 0, total: sistema.motore.byte, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
+  if (fs.existsSync(path.join(dir, sistema.server))) { completaMotore(); job.state = "fatto"; job.done = job.total; return job; }
+  const tmp = path.join(DIRS.engine, "tmp-" + BUILD.v);
+  try {
+    const disco = fs.statfsSync(DIRS.data); if (disco.bavail * disco.bsize < job.total * 3 + 1e9) throw new Error(`spazio su disco insufficiente: per il motore servono ${Math.ceil((job.total * 3 + 1e9) / 1e9)} GB liberi`);
+    await Promise.all(BUILD.files.map(([f, sha]) => { say("Scarico " + f); return fetchFile(`https://github.com/ggml-org/llama.cpp/releases/download/${BUILD.v}/${f}`, path.join(tmp, f), sha, n => { job.done += n; }, job.ac.signal); }));
+    const out = path.join(tmp, "out"); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
+    for (const [f] of BUILD.files) if (!sistema.estrai(path.join(tmp, f), out)) throw new Error("estrazione non riuscita: " + f);
+    // Il pacchetto per Mac ha tutto dentro una cartella.
+    const inside = fs.readdirSync(out), root = inside.length === 1 && !fs.existsSync(path.join(out, sistema.server)) ? path.join(out, inside[0]) : out; if (!fs.existsSync(path.join(root, sistema.server))) throw new Error("nel pacchetto manca " + sistema.server);
+    fs.renameSync(root, dir); fs.rmSync(tmp, { recursive: true, force: true }); completaMotore(); job.state = "fatto";
+  } catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = (e as Error).message; }
+  return job;
+}

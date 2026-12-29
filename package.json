@@ -1,0 +1,27 @@
+{
+  "name": "vertex",
+  "version": "0.8.2",
+  "private": true,
+  "license": "MIT",
+  "author": "Lorenzo Reali",
+  "description": "Motore di inferenza locale e harness che non spreca la finestra di contesto",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "vertex": "./bin/vertex.js"
+  },
+  "scripts": {
+    "start": "node bin/vertex.js",
+    "test": "node --test --test-timeout=60000 \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@fontsource-variable/hanken-grotesk": "^6.0.1",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@highlightjs/cdn-assets": "^11.13.0",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.4",
+    "pdfjs-dist": "^6.5.438"
+  }
+}
