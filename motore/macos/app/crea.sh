@@ -17,10 +17,11 @@ if [ ! -x "node-$NODE/bin/node" ]; then
 fi
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$R/node" "$R/vertex/motore/pronto"
 cp "node-$NODE/bin/node" "$R/node/node"; cp "node-$NODE/LICENSE" "$R/node/LICENSE"
-cp -R "$P/bin" "$P/src" "$P/ui" "$P/package.json" "$P/README.md" "$R/vertex/"; cp -R "$MOTORE" "$R/vertex/motore/pronto/"; cp "$P/motore/misura.mjs" "$R/vertex/motore/"; cp "$P/LICENSE" "$R/vertex/"
+cp -R "$P/bin" "$P/src" "$P/ui" "$P/package.json" "$R/vertex/"; cp -R "$MOTORE" "$R/vertex/motore/pronto/"; cp "$P/motore/misura.mjs" "$R/vertex/motore/"; cp "$P/LICENSE" "$R/vertex/"
 # I motori compilati prima della 0.8.1 contengono i percorsi di chi li ha compilati, e con quelli il nome del suo account: qui diventa "xxxxx", della stessa lunghezza.
 IO="$(id -un)"; find "$R/vertex/motore/pronto" -type f -print0 | IO="$IO" LC_ALL=C xargs -0 perl -0777 -pi -e 's{((?:Users|home)/)\Q$ENV{IO}\E(?![A-Za-z0-9])}{$1 . "x" x length($ENV{IO})}gie'
-rsync -a --exclude @types --exclude .bin --exclude .package-lock.json --exclude '*.map' "$P/node_modules" "$R/vertex/"
+# @napi-rs è la parte facoltativa di pdfjs, che disegna le pagine: Vertex legge solo il testo.
+rsync -a --exclude @napi-rs --exclude @types --exclude .bin --exclude .package-lock.json --exclude '*.map' "$P/node_modules" "$R/vertex/"
 find "$A" -name .DS_Store -delete
 # Le licenze di tutto ciò che l'app contiene.
 licenza() { printf '\n\n%s\n%s\n%s\n\n' "======================================================================" "$1" "======================================================================"; cat "$2"; echo; }

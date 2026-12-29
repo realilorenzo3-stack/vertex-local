@@ -3,9 +3,9 @@ VERTEX: PRIMA APERTURA
 1. Trascina Vertex nella cartella Applicazioni e aprilo da lì.
 
 2. macOS dirà che non può verificare l'app. È normale: Vertex non è
-   ancora firmato con un account Apple a pagamento. Fallo solo se hai
-   ricevuto l'app da chi la sviluppa. Premi "Fine", non "Sposta nel
-   Cestino", poi:
+   ancora firmato con un account Apple a pagamento. Prosegui solo se
+   l'hai scaricato da github.com/realilorenzo3-stack/vertex-local.
+   Premi "Fine", non "Sposta nel Cestino", poi:
    - apri Impostazioni di Sistema, Privacy e sicurezza
    - scorri fino a "Vertex è stato bloccato" e premi "Apri comunque"
    - conferma con la password del Mac
@@ -37,9 +37,11 @@ Vanno su internet solo i download, la ricerca web se la attivi, e le
 connessioni che aggiungi tu.
 
 SE QUALCOSA NON VA
-Pagina Modelli, "Copia il resoconto", e incollalo a chi ti ha mandato
-Vertex con due righe su che cosa stavi facendo. Contiene i dati tecnici
-del Mac, non le chat né il tuo nome.
+Pagina Modelli, "Copia il resoconto", e incollalo su
+https://github.com/realilorenzo3-stack/vertex-local/issues
+con due righe su che cosa stavi facendo. Contiene i dati tecnici del
+Mac, non le chat né il tuo nome. La pagina è pubblica: chiunque può
+leggere ciò che scrivi.
 Per misurare la velocità: Impostazioni, "Questo computer", "Prova".
 
 PER TOGLIERLO

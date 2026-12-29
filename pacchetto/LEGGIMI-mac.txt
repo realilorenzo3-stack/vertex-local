@@ -5,14 +5,14 @@ Vertex fa girare modelli di intelligenza artificiale sul tuo Mac: conversazioni,
 
 CHE COSA SERVE
 - Un Mac con processore Apple (M1 o successivo). Con Intel non funziona
-- macOS 13.3 o successivo
+- macOS 14.5 o successivo
 - 8 GB di memoria. Con di più va meglio
 - Spazio libero: il modello consigliato occupa 24 GB
 
 
 COME SI AVVIA
 1. Estrai lo zip e sposta la cartella Vertex dove vuoi.
-2. Apri vertex.command. La prima volta il Mac lo blocca, perché il programma non è ancora firmato: vai in Impostazioni di Sistema, Privacy e sicurezza, scorri in basso e premi "Apri comunque". Fallo solo se hai ricevuto il pacchetto da chi lo sviluppa.
+2. Apri vertex.command. La prima volta il Mac lo blocca, perché il programma non è ancora firmato: vai in Impostazioni di Sistema, Privacy e sicurezza, scorri in basso e premi "Apri comunque". Fallo solo se l'hai scaricato da github.com/realilorenzo3-stack/vertex-local.
 3. Si apre il browser. Nella pagina Modelli controlla che accanto a "Questo computer" ci sia scritto "Adatto".
 4. Premi Scarica accanto al modello consigliato. Insieme arriva anche il motore. Puoi chiudere: la volta dopo riparte da dov'era.
 5. Torna su Nuova chat e scrivi. Il primo messaggio aspetta che il modello si carichi.
@@ -33,7 +33,7 @@ A CHE COSA FARE ATTENZIONE
 
 
 SE QUALCOSA NON VA
-Pagina Modelli, pulsante "Copia il resoconto", e incollalo a chi ti ha mandato Vertex insieme a due righe su che cosa stavi facendo. Contiene i dati tecnici del Mac. Non contiene le chat, il tuo nome o quello del computer.
+Pagina Modelli, pulsante "Copia il resoconto", e incollalo su https://github.com/realilorenzo3-stack/vertex-local/issues insieme a due righe su che cosa stavi facendo. Contiene i dati tecnici del Mac. Non contiene le chat, il tuo nome o quello del computer. La pagina è pubblica: chiunque può leggere ciò che scrivi.
 Se la pagina non si apre: apri il Terminale, scrivi cd e uno spazio, trascina qui la cartella Vertex, premi Invio, poi scrivi   node/bin/node bin/vertex.js controlla
 
 
