@@ -14,7 +14,7 @@ The interface is in Italian for now. The models answer in the language you write
 
 | | Windows | macOS |
 |---|---|---|
-| File | [Vertex-0.8.2-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.2/Vertex-0.8.2-windows.zip) | [Vertex-0.8.2-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.2/Vertex-0.8.2-mac.dmg) |
+| File | [Vertex-0.8.3-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.3/Vertex-0.8.3-windows.zip) | [Vertex-0.8.3-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.3/Vertex-0.8.3-mac.dmg) |
 | System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
 | Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
 | Memory | 16 GB of RAM | 8 GB, more is better |
@@ -29,6 +29,8 @@ AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each
 4. Press **Nuova chat** (new chat) and write. The first message waits 15 to 30 seconds while the model loads. Close heavy programs before that: a model wants about 5 GB of free RAM, and with less it can be up to eight times slower.
 
 Keep the black window open: that is the program.
+
+**Already have a GGUF model?** On the page **Modelli** press **Aggiungi un modello dal PC** (add a model from this PC) and pick the file. Vertex uses it from where it is, without copying it. If the model reads images, keep its `mmproj` file in the same folder. From a terminal: `.\vertex modelli aggiungi FILE`.
 
 ### First start on macOS
 1. Drag Vertex into Applications and open it from there.
