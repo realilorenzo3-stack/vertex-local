@@ -14,23 +14,27 @@ The interface, in the browser and in the terminal, is in English and Italian. It
 
 | | Windows | macOS |
 |---|---|---|
-| File | [Vertex-0.9.0-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.9.0/Vertex-0.9.0-windows.zip) | [Vertex-0.9.0-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.9.0/Vertex-0.9.0-mac.dmg) |
+| File | [Vertex-0.10.0-windows-setup.exe](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.10.0/Vertex-0.10.0-windows-setup.exe) | [Vertex-0.10.0-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.10.0/Vertex-0.10.0-mac.dmg) |
 | System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
 | Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
 | Memory | 16 GB of RAM | 8 GB, more is better |
 | Disk | 3 GB for the engine, plus 7 to 24 GB for a model | 7 to 24 GB for a model |
 
+Everything the program needs is inside, Node included. Don't take the files called "Source code": they are for developers, and don't contain the Vertex engine. Prefer not to install anything? Take [Vertex-0.10.0-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.10.0/Vertex-0.10.0-windows.zip), extract it and open `vertex.cmd`.
+
 AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each file is on the [release page](https://github.com/realilorenzo3-stack/vertex-local/releases).
 
 ### First start on Windows
-1. Right click the zip, **Extract all**.
-2. Open `vertex.cmd`. The programs are not signed yet, so Windows may warn you: **More info**, then **Run anyway**. Some new PCs have Smart App Control, which blocks unsigned programs without offering a choice.
-3. The browser opens. On the page **Models**, check that your PC is marked **Suitable** and press **Download** next to the recommended model. The engine comes with it.
+1. Open the file you downloaded. The programs are not signed yet, so Windows may warn you: **More info**, then **Run anyway**. Some new PCs have Smart App Control, which blocks unsigned programs without offering a choice.
+2. Follow the steps. It doesn't ask for the administrator password, and it puts Vertex on the desktop and in the Start menu.
+3. Vertex opens in its own window. On the page **Models**, check that your PC is marked **Suitable** and press **Download** next to the recommended model. The engine comes with it.
 4. Press **New chat** and write. The first message waits 15 to 30 seconds while the model loads. Close heavy programs before that: a model wants about 5 GB of free RAM, and with less it can be up to eight times slower.
 
-Keep the black window open: that is the program.
+Closing the window closes Vertex and frees the memory. If your Windows doesn't have WebView2, the part of Edge that shows the page, Vertex opens in the browser instead.
 
-**Already have a GGUF model?** On the page **Models** press **Add a model from this PC** and pick the file. Vertex uses it from where it is, without copying it. If the model is split into parts, keep them in the same folder and pick any one of them, or all. If the browser changed the name of a part (for example by adding "(1)"), Vertex offers to put it right. If the model reads images, keep its `mmproj` file in the same folder. From a terminal: `.\vertex models add FILE`.
+**Updating:** Vertex doesn't look for updates on its own. Close it and open the new installer: chats, settings and models stay. If you used the zip until now, you can delete its folder after installing, because your data isn't in there. **Removing it:** Windows **Settings**, **Apps**. It asks whether to delete chats and models too.
+
+**Already have a GGUF model?** On the page **Models** press **Add a model from this PC** and pick the file. Vertex uses it from where it is, without copying it. If the model is split into parts, keep them in the same folder and pick any one of them, or all. If the browser changed the name of a part (for example by adding "(1)"), Vertex offers to put it right. If the model reads images, keep its `mmproj` file in the same folder. From a terminal: `.\vertex models add FILE`. The commands work in the folder of the zip, or in `%LOCALAPPDATA%\Programs\Vertex\programma` if you installed it.
 
 ### First start on macOS
 1. Drag Vertex into Applications and open it from there.
@@ -57,7 +61,7 @@ Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit
 - **Works on a folder**: reads, searches, edits and runs commands. It asks first, shows every changed line, and can undo. Undo skips files over 10 MB and, when a command made the change, files ignored by git and the `dist` and `build` folders.
 - **Keeps the context small**: instructions and tools take 375 tokens with Qwen4 and 941 with Inkling when a project is open, about 40 in a plain chat. When the window fills, it condenses it while you read.
 - **Reads** PDF, Word, Excel, PowerPoint, code and images.
-- **Browser or terminal**: `vertex.cmd` or `terminale.cmd`, with the same chats and the same model in memory.
+- **Window, browser or terminal**: with the same chats and the same model in memory. After installing, **Vertex in the terminal** is in the Start menu; in the zip, open `vertex.cmd` for the browser and `terminale.cmd` for the terminal.
 - **Agents, commands, MCP connections, an OpenAI-compatible endpoint**: all off until you turn them on.
 
 ## Before you use it
@@ -68,7 +72,7 @@ Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit
 - Chats and documents are not sent anywhere else. Vertex goes online to download the engine and the models (GitHub, Hugging Face), to search the web if you turn that on (DuckDuckGo), and for the connections you add. No account, no telemetry.
 
 ## If something goes wrong
-On the page **Models** press **Copy report** and paste it into a [new issue](https://github.com/realilorenzo3-stack/vertex-local/issues/new/choose). It holds the technical details of the computer, not your chats or your name. If the page does not open, run `.\vertex check` in a terminal in the Vertex folder.
+On the page **Models** press **Copy report** and paste it into a [new issue](https://github.com/realilorenzo3-stack/vertex-local/issues/new/choose). It holds the technical details of the computer, not your chats or your name. If the page does not open, run `.\vertex check` in a terminal in the Vertex folder (`%LOCALAPPDATA%\Programs\Vertex\programma` if you installed it).
 
 Found a security problem? Please use [private reporting](https://github.com/realilorenzo3-stack/vertex-local/security/advisories/new) instead of an issue.
 
