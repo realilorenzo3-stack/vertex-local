@@ -103,3 +103,16 @@ Dalla versione 8 il programma è uno solo per tutte le schede NVIDIA dalla GTX 1
 Per funzionare su un altro PC gli servono anche le librerie di Microsoft (`msvcp140`, `vcruntime140`, `vcruntime140_1`, `vcomp140`), che `pacchetto/crea.mjs` mette nel pacchetto, e quelle di NVIDIA (`cublas64_13`, `cublasLt64_13`), che Vertex prende dal motore ufficiale appena scaricato.
 
 `motore/profili` contiene i profili d'uso di partenza di Qwen4, Inkling e Gemma 4 26B, ricavati da dodici testi qualunque in italiano, inglese e codice. Chi installa parte da quelli, poi il profilo si adatta a ciò che chiede.
+
+## La finestra e l'installazione (`app/`)
+`node pacchetto/crea.mjs windows [CARTELLA]` fa lo zip e l'installazione. Scarica da sé Node, WebView2 e Inno Setup, controllandone l'impronta. Serve il motore già compilato e Visual Studio Build Tools 2022.
+
+| File | Che cosa fa |
+|---|---|
+| `Vertex.cpp` | La finestra: avvia il programma, lo mostra, lo chiude. È la gemella di `motore/macos/app/Vertex.m`: una modifica al comportamento va fatta in tutte e due |
+| `crea.cmd` | La compila. Icona, versione e requisiti sono in `Vertex.rc` e `Vertex.manifest` |
+| `installa.iss` | L'installazione, in italiano e in inglese |
+
+Per le prove si usano `VERTEX_DATA` e `VERTEX_PORT`, come per il programma: la finestra di prova convive con quella vera. Su un Windows pulito l'installazione si prova con `.github/workflows/installazione.yml` (a mano, da GitHub): lì si prova anche che cosa succede senza WebView2. Per l'installazione senza domande: `/VERYSILENT /SUPPRESSMSGBOXES`.
+
+Non è firmata: Windows avvisa alla prima apertura del file scaricato. I programmi che installa non portano più quel segno, quindi l'avviso compare una volta sola.

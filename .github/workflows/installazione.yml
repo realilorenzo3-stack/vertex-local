@@ -1,0 +1,30 @@
+# Prova l'installazione per Windows su un computer di GitHub, dove Vertex non c'è mai stato. Parte solo a mano.
+# Il file si prende da un rilascio di questo repository. Non ci sono schede NVIDIA: qui si guarda che si installi, si apra, si chiuda e si tolga. I modelli si provano su un PC vero.
+name: installazione per Windows
+on:
+  workflow_dispatch:
+    inputs:
+      rilascio:
+        description: "Da quale rilascio prendere Vertex-…-windows-setup.exe, per esempio v0.10.0"
+        required: true
+permissions:
+  contents: read
+jobs:
+  prova:
+    strategy:
+      fail-fast: false
+      matrix: { windows: [windows-2022, windows-2025] }
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installazione
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}", DA: "${{ inputs.rilascio }}" }
+        run: gh release download $env:DA -R $env:GITHUB_REPOSITORY -p '*-windows-setup.exe' -D "$env:RUNNER_TEMP\da"; Get-FileHash "$env:RUNNER_TEMP\da\*.exe" | Format-List
+      - name: Si installa, si apre, si chiude, si toglie
+        shell: powershell
+        run: pacchetto\prova-installazione.ps1 (Get-Item "$env:RUNNER_TEMP\da\*-setup.exe").FullName "$env:RUNNER_TEMP\foto"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "foto-${{ matrix.windows }}", path: "${{ runner.temp }}/foto", retention-days: 5 }

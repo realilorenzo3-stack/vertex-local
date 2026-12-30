@@ -22,9 +22,10 @@ export const TROPPO = (serve: number, mem: number, immagini = false) => { const 
 /** MB per leggere le immagini: il file che le interpreta più la sua memoria di lavoro (misurata: 130 MB con Inkling, 280 con Qwen4). */
 const vista = (m: M) => { try { return m.mmproj ? fs.statSync(m.mmproj).size / 2 ** 20 + 280 : 0; } catch { return 1100; } };
 
-/** Il piano migliore con questa memoria. ctx: la finestra chiesta dall'utente, 0 per la più ampia che non rallenta. */
+/** Il piano migliore con questa memoria. ctx: la finestra chiesta dall'utente, 0 per la più ampia che non rallenta. Se quella chiesta non ci sta, magari solo
+ *  con le immagini, vale quella automatica: il motore ufficiale vorrebbe ancora più memoria (Qwen4 con 65536 e una foto su 8 GB: 1,5 token/s invece di 11). */
 export async function pianifica(m: M, w: Weights, mem: number, ctx: number, vision: boolean, stima: Stima): Promise<Piano> {
-  const nota = UNICA[m.arch || ""]; if (nota && w.experts <= nota.provati * 1.05) { ctx ||= ctxUnica(m, mem, w, vision); return { ctx, ...cacheUnica(m, ctx, vision, mem, w) }; }
+  const nota = UNICA[m.arch || ""]; if (nota && w.experts <= nota.provati * 1.05) { const auto = ctxUnica(m, mem, w, vision), con = (c: number) => ({ ctx: c, ...cacheUnica(m, c, vision, mem, w) }), x = con(ctx || auto); return x.intero || x.cache >= 500 || x.ctx <= auto ? x : con(auto); }
   const top = Math.min(m.ctxTrain || 32768, nota?.ctx || Infinity), scelte = ctx ? [ctx] : FINESTRE.filter(c => c <= top); if (!scelte.length) scelte.push(top); const occhi = vision ? vista(m) : 0; let serve = Infinity;
   // Tutto in memoria vale più di una finestra enorme: senza soste fra uno strato e l'altro si scrive molto più in fretta
   // (misurato con Granite 4 H Tiny: 37 token/s tutto in memoria, 25 con il 91% degli esperti e la finestra da 131072).
@@ -39,6 +40,7 @@ export async function pianifica(m: M, w: Weights, mem: number, ctx: number, visi
     const x = prove.reduce<typeof prove[0] | undefined>((a, b) => !a || b.cache >= a.cache * .85 ? b : a, undefined);
     if (x && x.cache >= minimo) return { ctx: c, ...x, intero: false };
   }
+  if (ctx > FINESTRE.at(-1)! && serve < Infinity) return pianifica(m, w, mem, 0, vision, stima); // è grande la finestra, non è detto che lo sia il modello
   // troppo: non ci starebbe con nessun motore, quindi è inutile provarne un altro.
   throw serve < Infinity ? Object.assign(new Error(TROPPO(serve, mem, vision)), { troppo: true }) : new Error(tr("Il motore non riesce a stimare la memoria di questo modello."));
 }

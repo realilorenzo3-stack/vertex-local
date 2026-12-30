@@ -43,9 +43,9 @@ async function guarda(job: { name: string; done: number; total: number; state: s
 }
 async function browser(apri: boolean) {
   const canale = await import("./canale.ts"), st = await canale.collega(), { api, mio } = canale; if (st.version !== VERSIONE) throw new Error(tr`È ancora aperta la versione ${st.version}: chiudi la sua finestra e riprova.`);
-  // Dentro l'app per Mac: quando la finestra si chiude, anche male, il filo si interrompe e ci si chiude insieme a lei.
+  // Dentro l'app (Mac e Windows): quando la finestra si chiude, anche male, il filo si interrompe e ci si chiude insieme a lei.
   if (mio && process.env.VERTEX_APP) process.stdin.resume().on("end", () => process.emit("SIGTERM"));
-  const { url } = await api("POST", "ui"); console.log(tr`${NOME} è aperto su ${url}` + "\n" + (mio ? tr("Tieni aperta questa finestra. Ctrl+C per chiudere.") : tr("Il modello lo tiene un'altra finestra già aperta."))); if (apri) (await import("./sistema/index.ts")).sistema.apri(url); if (!mio) process.exit(0);
+  const { url } = await api("POST", "ui"); console.log(tr`${NOME} è aperto su ${url}` + "\n" + (process.env.VERTEX_APP ? "" : mio ? tr("Tieni aperta questa finestra. Ctrl+C per chiudere.") : tr("Il modello lo tiene un'altra finestra già aperta."))); if (apri) (await import("./sistema/index.ts")).sistema.apri(url); if (!mio) process.exit(0);
 }
 
 try {
@@ -72,4 +72,4 @@ try {
   }
   else if (cmd === "modelli") { const { allModels } = await import("./agent.ts"); for (const m of await allModels()) console.log(`${m.id}  ${m.sizeGB} GB  ${m.engine}${m.vision ? "  " + tr("visione") : ""}`); }
   else if (cmd === "" || cmd === "server") await browser(!cmd); else await spiega(() => tr`Comando sconosciuto: ${cmd0}`);
-} catch (e) { process.stdout.write("\x1b[?25h"); console.error((e as Error).message); process.exit(1); }
+} catch (e) { if (process.stdout.isTTY) process.stdout.write("\x1b[?25h"); console.error((e as Error).message); process.exit(1); }

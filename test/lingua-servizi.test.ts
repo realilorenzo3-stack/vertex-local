@@ -49,7 +49,7 @@ test("l'elenco dei download segue la lingua anche a lavoro già iniziato", { ski
 });
 test("resoconto in inglese: niente italiano, niente dati personali, e i numeri restano", () => in_("en", async () => {
   const primo = (await C.catalogoQui()).catalogo[0]; fs.writeFileSync(path.join(DIRS.data, "velocita.json"), JSON.stringify({ [path.basename(primo.files[0]).replace(/(-00001-of-\d+)?\.gguf$/, "")]: { read: 412.6, write: 31.25 } })); const t = await C.resoconto("9.9.9"), io = os.userInfo().username; fs.rmSync(path.join(DIRS.data, "velocita.json"));
-  assert.match(t, /^Vertex 9\.9\.9, /); assert.match(t, /\nProcessor: .+, \d+ cores\. RAM [\d.]+ GB, [\d.]+ free\. Free disk space \d+ GB\n/); assert.match(t, /\nEngine: /); assert.match(t, /\nModels:\n/); assert.match(t, /Here it writes 31\.3 tokens\/s and reads 413/); assert.ok(!t.includes("(hidden)")); assert.ok(!t.includes(os.homedir()) && !(io.length > 2 && t.includes(io)));
+  assert.match(t, /^Vertex 9\.9\.9 \(source code\), /); assert.match(t, /\nWarning: This is the source code, /); assert.match(t, /\nProcessor: .+, \d+ threads\. RAM [\d.]+ GB, [\d.]+ free\. Free disk space \d+ GB\n/); assert.match(t, /\nEngine: /); assert.match(t, /\nModels:\n/); assert.match(t, /Here it writes 31\.3 tokens\/s and reads 413/); assert.ok(!t.includes("(hidden)")); assert.ok(!t.includes(os.homedir()) && !(io.length > 2 && t.includes(io)));
   assert.deepEqual(t.split("\n\nLatest problems:")[0].split("\n").filter(x => ITALIANO.test(x)), []); assert.equal(C.anonimo("api_key=abcdefghij"), "api_key=(hidden)");
 }));
 test("chat esportata e file cambiati: frasi nella lingua, valori fermi", async () => {

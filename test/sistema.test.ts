@@ -33,3 +33,16 @@ test("un programma messo dentro il progetto non parte al posto di quello vero", 
   // I comandi approvati dall'utente trovano invece le variabili di sempre.
   assert.equal(node(`const { ambiente } = await import(${sorgente("sistema/index.ts")}); console.log(process.env.NoDefaultCurrentDirectoryInExePath, ambiente().NoDefaultCurrentDirectoryInExePath)`), "1 undefined");
 });
+// Uno dei primi che hanno provato Vertex ha preso il codice sorgente credendo che fosse il programma: ha dovuto installare Node, e poi ha usato il motore lento senza saperlo.
+test("copia del codice sorgente: lo dice, e tace appena c'è il motore di Vertex", async () => {
+  const { computer } = await import("../src/computer.ts"), { DIRS } = await import("../src/config.ts"), { sistema } = await import("../src/sistema/index.ts"), avvisa = async () => (await computer()).avvisi.some(x => x.includes("vertex-local/releases")), d = path.join(DIRS.engine, "vertex-99");
+  assert.equal(await avvisa(), true); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, sistema.server), ""); try { assert.equal(await avvisa(), false); } finally { fs.rmSync(d, { recursive: true, force: true }); }
+});
+test("codice sorgente senza Node: indica prima il programma pronto", { skip: !WIN || fs.existsSync(path.join(import.meta.dirname, "..", "node", "node.exe")) }, () => {
+  const S = process.env.SystemRoot || "C:\\Windows"; for (const f of ["vertex.cmd", "terminale.cmd"]) { const r = spawnSync(path.join(S, "System32", "cmd.exe"), ["/d", "/c", path.join(import.meta.dirname, "..", f)], { env: { SystemRoot: S, PATH: path.join(S, "System32") }, input: "\r\n", encoding: "utf8", windowsHide: true }); assert.equal(r.status, 1); assert.ok(r.stdout.indexOf("vertex-local/releases") > 0 && r.stdout.indexOf("vertex-local/releases") < r.stdout.indexOf("nodejs.org"), r.stdout); }
+});
+test("dentro l'app: quando la finestra si chiude il programma si chiude con lei, e non parla di Ctrl+C", async () => {
+  const p = spawn(process.execPath, [path.join(import.meta.dirname, "..", "bin", "vertex.js"), "server"], { env: { ...process.env, VERTEX_APP: "1", VERTEX_DATA: path.join(TMP, "dati-app"), VERTEX_PORT: "47873", VERTEX_LINGUA: "it" }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true }); let o = ""; p.stdout.on("data", d => o += d); const fine = new Promise<number | null>(r => p.on("exit", r));
+  for (let i = 0; i < 150 && !o.includes("47873"); i++) await new Promise(r => setTimeout(r, 100)); assert.match(o, /aperto su http:\/\/127\.0\.0\.1:47873/); assert.ok(!o.includes("Ctrl")); p.stdin.end();
+  const esito = await Promise.race([fine, new Promise(r => setTimeout(() => r("ancora acceso"), 10000).unref())]); if (esito !== 0) p.kill("SIGKILL"); assert.equal(esito, 0);
+});

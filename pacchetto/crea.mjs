@@ -1,5 +1,5 @@
 // Prepara il pacchetto da dare a chi non ha né Node né altro: una cartella da estrarre e aprire.
-//   node pacchetto/crea.mjs windows [CARTELLA]    serve un motore già compilato con motore/windows/compila.cmd
+//   node pacchetto/crea.mjs windows [CARTELLA]    serve un motore già compilato con motore/windows/compila.cmd. Crea lo zip e l'installazione (Vertex-…-windows-setup.exe)
 //   node pacchetto/crea.mjs mac [CARTELLA]        si lancia su un Mac: solo lì restano i permessi dei file. Usa il motore ufficiale e serve alle prove
 //                                                 automatiche su GitHub: agli utenti si dà l'app, più veloce, fatta da motore/macos/app/crea.sh
 import { execFileSync, execSync } from "node:child_process"; import crypto from "node:crypto"; import fs from "node:fs"; import os from "node:os"; import path from "node:path";
@@ -18,12 +18,14 @@ for (const x of ["pdfjs-dist/web", "pdfjs-dist/types", "pdfjs-dist/image_decoder
 for (const f of fs.readdirSync(path.join(V, "node_modules"), { recursive: true })) if (f.endsWith(".map")) fs.rmSync(path.join(V, "node_modules", f));
 
 // Node, dal sito ufficiale e con l'impronta controllata
-const [arch, impronta] = FILE[cosa], zip = path.join(scorta, arch); if (!fs.existsSync(zip)) { const r = await fetch(`https://nodejs.org/dist/${NODE}/${arch}`); if (!r.ok) throw new Error("Node: " + r.status); fs.writeFileSync(zip, Buffer.from(await r.arrayBuffer())); }
-if (sha(zip) !== impronta) throw new Error("impronta di Node diversa: " + sha(zip)); const aperto = path.join(scorta, "node-aperto"); fs.rmSync(aperto, { recursive: true, force: true }); fs.mkdirSync(aperto); execFileSync(tar, ["-xf", zip, "-C", aperto]); const N = path.join(aperto, fs.readdirSync(aperto)[0]), exe = win ? "node.exe" : "bin/node";
+const prendi = async (da, f, impronta) => { const p = path.join(scorta, f); if (!fs.existsSync(p)) { const r = await fetch(da + f); if (!r.ok) throw new Error(`${f}: ${r.status}`); fs.writeFileSync(p, Buffer.from(await r.arrayBuffer())); } if (sha(p) !== impronta) throw new Error(`impronta diversa: ${f} ${sha(p)}`); return p; };
+const [arch, impronta] = FILE[cosa], zip = await prendi(`https://nodejs.org/dist/${NODE}/`, arch, impronta), aperto = path.join(scorta, "node-aperto"); fs.rmSync(aperto, { recursive: true, force: true }); fs.mkdirSync(aperto); execFileSync(tar, ["-xf", zip, "-C", aperto]); const N = path.join(aperto, fs.readdirSync(aperto)[0]), exe = win ? "node.exe" : "bin/node";
 fs.mkdirSync(path.join(V, "node", path.dirname(exe)), { recursive: true }); fs.copyFileSync(path.join(N, exe), path.join(V, "node", exe)); if (!win) fs.chmodSync(path.join(V, "node", exe), 0o755);
 
-const licenze = [["Node.js", path.join(N, "LICENSE")]];
+const licenze = [["Node.js", path.join(N, "LICENSE")]], wv = path.join(scorta, "webview2");
 if (win) {
+  // Per la finestra (motore/windows/app) serve WebView2 di Microsoft: qui solo la parte da mettere dentro Vertex.exe, il resto è già in Windows.
+  const z = await prendi("https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4402.50/", "microsoft.web.webview2.1.0.4402.50.nupkg", "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"); fs.rmSync(wv, { recursive: true, force: true }); fs.mkdirSync(wv); execFileSync(tar, ["-xf", z, "-C", wv]); licenze.push(["WebView2 di Microsoft, nella finestra di Vertex", path.join(wv, "LICENSE.txt")]);
   // Il motore di Vertex e le librerie di Microsoft che Windows non ha di serie (ridistribuibili). Quelle di NVIDIA si scaricano con il motore ufficiale.
   const E = path.join(process.env.LOCALAPPDATA, "Vertex", "engine"), m = fs.readdirSync(E).filter(x => /^vertex-\d+$/.test(x)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0]; if (!m) throw new Error("manca il motore: motore\\windows\\compila.cmd"); const M = path.join(V, "motore", "pronto", m), C = path.join(V, "motore", "pronto", "comuni"); fs.mkdirSync(M, { recursive: true }); fs.mkdirSync(C);
   for (const f of ["llama-server.exe", "LICENSE-llama.cpp.txt"]) fs.copyFileSync(path.join(E, m, f), path.join(M, f)); licenze.push(["llama.cpp, su cui è costruito il motore di Vertex", path.join(E, m, "LICENSE-llama.cpp.txt")]);
@@ -41,3 +43,13 @@ const resta = tutti(V).filter(f => { const b = fs.readFileSync(f); return b.toSt
 // Archivio
 const esce = path.join(dove, nome + ".zip"); fs.rmSync(esce, { force: true }); if (win) execFileSync(tar, ["-a", "-cf", esce, "-C", base, "Vertex"]); else { for (const f of ["vertex.command", "terminale.command"]) fs.chmodSync(path.join(V, f), 0o755); execFileSync("ditto", ["-c", "-k", "--keepParent", V, esce]); }
 const peso = d => fs.readdirSync(d, { withFileTypes: true }).reduce((s, e) => s + (e.isDirectory() ? peso(path.join(d, e.name)) : fs.statSync(path.join(d, e.name)).size), 0); console.log(`${esce}\n${(fs.statSync(esce).size / 1e6).toFixed(0)} MB, estratto ${(peso(V) / 1e6).toFixed(0)} MB\nsha256 ${sha(esce)}`);
+
+// L'installazione: la finestra e tutto il pacchetto in un file solo, da aprire con un doppio clic.
+if (win) {
+  const A = path.join(base, "finestra"), cmd = path.join(qui, "motore", "windows", "app", "crea.cmd"); execFileSync(process.env.COMSPEC || "cmd.exe", ["/d", "/s", "/c", `""${cmd}" "${wv}" "${A}" ${v}"`], { stdio: ["ignore", "inherit", "inherit"], windowsVerbatimArguments: true });
+  if (fs.readFileSync(path.join(A, "Vertex.exe"), "latin1").search(mio) >= 0) throw new Error("in Vertex.exe resta il nome dell'utente di questo computer");
+  // Inno Setup, estratto in una cartella nostra senza installarlo.
+  const inno = path.join(scorta, "inno-7.1.1"), iscc = path.join(inno, "ISCC.exe"); if (!fs.existsSync(iscc)) execFileSync(await prendi("https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/", "innosetup-7.1.1-x64.exe", "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"), ["/PORTABLE=1", "/CURRENTUSER", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=" + inno]);
+  execFileSync(iscc, ["/Q", "/DVERSIONE=" + v, "/DPROGRAMMA=" + V, "/DFINESTRA=" + path.join(A, "Vertex.exe"), "/DFUORI=" + dove, path.join(qui, "motore", "windows", "app", "installa.iss")], { stdio: "inherit" });
+  const s = path.join(dove, nome + "-setup.exe"); console.log(`${s}\n${(fs.statSync(s).size / 1e6).toFixed(0)} MB\nsha256 ${sha(s)}`);
+}

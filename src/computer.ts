@@ -19,6 +19,8 @@ import { listModels, nomeFile, weigh, type Model, type Weights } from "./models.
 
 /** Pesi e misure dei modelli del catalogo, ricavati dai file veri: senza, per sapere se un modello gira bisognerebbe prima scaricarlo. Con la barra ("qwen4/Q4_K_XL"): le versioni proposte solo sui Mac. */
 const PESI: Record<string, { arch: string; moe?: boolean; engram?: boolean; ternario?: boolean; sizeGB: number; ctxTrain?: number; w: Weights }> = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "pesi.json"), "utf8"));
+/** Chi usa la copia del codice presa da GitHub ha solo il motore ufficiale, e senza saperlo va più piano: è successo a uno dei primi che l'hanno provato. */
+const soloSorgente = () => !findLlama()?.own && !fs.existsSync(PACCHETTO);
 export interface Pc { scheda?: Scheda; mac: boolean; processore: string; core: number; ram: number; disco: number; ostacoli: string[]; avvisi: string[] }
 
 const libero = () => { const f = fs.statfsSync(DIRS.data); return f.bavail * f.bsize / 1e9; };
@@ -27,7 +29,8 @@ type Fisso = Omit<Pc, "disco" | "ostacoli" | "avvisi">;
 let visto: { pc: Fisso; quando: number } | undefined;
 const conFrasi = (p: Fisso): Pc => ({ ...p, processore: p.processore || tr("sconosciuto"), disco: libero(), ostacoli: sistema.ostacoli(p.scheda), avvisi: [
   ...(p.mac && p.ram < 12 ? [tr("Con 8 GB di memoria chiudi gli altri programmi, soprattutto il browser, prima di usare un modello.")] : []),
-  ...(!p.mac && p.ram < 14 ? [tr`Vertex è stato provato con 16 GB di RAM, qui ce ne sono ${Math.round(p.ram)}: i modelli leggeranno di più dal disco e saranno più lenti.`] : [])] });
+  ...(!p.mac && p.ram < 14 ? [tr`Vertex è stato provato con 16 GB di RAM, qui ce ne sono ${Math.round(p.ram)}: i modelli leggeranno di più dal disco e saranno più lenti.`] : []),
+  ...(soloSorgente() ? [tr("Questa è la copia del codice sorgente, senza il motore di Vertex: con quello ufficiale i modelli sono più lenti, e alcuni non compaiono. Il programma pronto si scarica da github.com/realilorenzo3-stack/vertex-local/releases")] : [])] });
 /** Chiedere la scheda costa un decimo di secondo, e l'interfaccia guarda lo stato anche ogni secondo: vale la risposta di prima, se non è più vecchia di tanti secondi. Se la scheda non si è trovata si richiede presto: può essere stato un caso. */
 export async function computer(secondi = 600): Promise<Pc> {
   if (visto && Date.now() - visto.quando < (visto.pc.scheda ? secondi : Math.min(secondi, 20)) * 1000) return conFrasi(visto.pc);
@@ -92,7 +95,7 @@ const coda = (f: string, n: number, solo?: RegExp) => { try { return fs.readFile
 export async function resoconto(versione: string): Promise<string> {
   const { pc, catalogo } = await catalogoQui(0), prova = await provaMotore(), s = pc.scheda, v = speeds(), gradi = await caldo(), imp = loadSettings(), n = (x: number) => (+x.toFixed(1)).toLocaleString(locale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }), g = cadute(), noti = new Set(catalogo.map(c => path.basename(c.files[0]))), altri = listModels().filter(m => m.engine === "llama" && (!noti.has(path.basename(m.path)) || m.id !== nomeFile(m.path)));
   const ESITO = { si: tr("adatto"), lento: tr("lento"), no: tr("non adatto") }, STATO: Record<string, string> = { pronto: tr("pronto"), assente: tr("assente"), incompleto: tr("incompleto") }, frasi = (...x: unknown[]) => "  " + x.filter(Boolean).join(". ");
-  return anonimo([`Vertex ${versione}, ${sistema.versione}, Node ${process.version}`, tr`Processore: ${pc.processore}, ${pc.core} core. RAM ${n(pc.ram)} GB, liberi ${n(os.freemem() / 2 ** 30)}. Disco libero ${Math.round(pc.disco)} GB`,
+  return anonimo([`Vertex ${versione} (${process.env.VERTEX_APP ? tr("app") : fs.existsSync(PACCHETTO) ? tr("pacchetto") : tr("codice sorgente")}), ${sistema.versione}, Node ${process.version}`, tr`Processore: ${pc.processore}, ${pc.core} thread. RAM ${n(pc.ram)} GB, liberi ${n(os.freemem() / 2 ** 30)}. Disco libero ${Math.round(pc.disco)} GB`,
     s ? tr`Scheda: ${[s.nome, tr`${n(s.totale / 1024)} GB, liberi ${n(s.libera / 1024)}`, s.driver && `driver ${s.driver}`, s.calcolo && tr`generazione ${s.calcolo}`, s.env && tr("più di una presente"), gradi && tr`temperatura ${gradi}`].filter(Boolean).join(", ")}` : tr("Scheda: non trovata"),
     !prova ? tr("Motore: non installato") : prova.bene ? tr`Motore: ${prova.motore}, funziona` : tr`Motore: ${prova.motore}, NON funziona: ${prova.dettaglio}`, ...pc.ostacoli.map(x => tr`Ostacolo: ${x}`), ...pc.avvisi.map(x => tr`Avviso: ${x}`),
     ...(imp.ctx ? [tr`Finestra scelta a mano: ${imp.ctx}`] : []), ...(conRitmo() && imp.ritmo < 100 ? [tr`Ritmo ${imp.ritmo}%: scrive più piano di quanto potrebbe`] : []), ...(imp.extraArgs.length ? [tr`Opzioni aggiunte: ${soloNomi(imp.extraArgs)}`] : []), "", tr("Modelli:"),

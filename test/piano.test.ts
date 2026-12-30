@@ -26,6 +26,14 @@ test("piano: rispetta la finestra chiesta, e dice quanto manca se il modello è 
   assert.equal((await per(4096, 32768)).ctx, 32768); await assert.rejects(per(1900), /troppo grande per questo computer: servono circa 2,\d GB/); await assert.rejects(per(4096, 0, 3000), /troppo grande/);
   await assert.rejects(pianifica(nuovo, w, 4096, 0, false, async () => undefined), /non riesce a stimare/);
 });
+test("piano: se la finestra chiesta non ci sta vale quella automatica, non un altro motore", async () => {
+  // Qwen4 su un Mac da 8 GB, 65536 scelta a mano: con il testo ci sta, con un'immagine no. Prima passava al motore ufficiale, a 1,5 token/s.
+  const q: any = { path: "q.gguf", arch: "qwen4exp", moe: true, engram: true, ctxTrain: 1048576 }, wq = { experts: 9312, lazy: 10987, rest: 2004, kvPerToken: 22528, kvFixed: 0 }, no = async () => assert.fail("non serve");
+  const testo = await pianifica(q, wq, 4096, 65536, false, no), foto = await pianifica(q, wq, 4096, 65536, true, no); assert.equal(testo.ctx, 65536); assert.ok(testo.cache >= 500); assert.equal(foto.ctx, ctxUnica(q, 4096, wq, true)); assert.ok(foto.ctx < 65536 && foto.cache >= 500, JSON.stringify(foto));
+  assert.ok(llamaArgs({ model: q, ctx: foto.ctx, vision: true }, 4096, wq, 8, true, true, foto).includes(String(foto.cache)));
+  // Gli altri modelli: è grande la finestra, non il modello. Una finestra piccola che non ci sta resta un errore.
+  const g = await per(3500, 131072); assert.ok(g.ctx === (await per(3500)).ctx && g.ctx < 131072); await assert.rejects(per(1900, 65536), /troppo grande/); await assert.rejects(per(1900, 4096), /troppo grande/);
+});
 test("piano: per i modelli misurati valgono le regole provate, senza stime", async () => {
   const q: any = { path: "q.gguf", arch: "qwen4exp", moe: true, engram: true, ctxTrain: 1048576 }, wq = { experts: 9312, lazy: 10987, rest: 2004, kvPerToken: 22528, kvFixed: 0 };
   const p = await pianifica(q, wq, 4096, 0, false, async () => assert.fail("non serve")); assert.equal(p.ctx, ctxUnica(q, 4096, wq)); assert.deepEqual(p, { ctx: p.ctx, ...cacheUnica(q, p.ctx, false, 4096, wq) });

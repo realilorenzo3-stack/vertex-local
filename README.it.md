@@ -14,12 +14,13 @@ Vertex è la vetta di una montagna: si può sempre salire più in alto. Fino all
 La pagina **Modelli** riconosce il computer e dice, prima di scaricare, quali modelli ci girano e quanto veloci. AMD e Intel non sono ancora supportate. Se hai già un modello in formato GGUF, nella stessa pagina premi **Aggiungi un modello dal PC** e scegli il file: Vertex lo usa da dove si trova, senza copiarlo. Se il modello è diviso in più parti, tienile nella stessa cartella e scegline una qualsiasi, o tutte. Se il browser ha cambiato il nome di una parte (per esempio aggiungendo "(1)"), Vertex propone di rimetterlo a posto. Se il modello legge le immagini, tieni accanto anche il suo file `mmproj`. Provato a fondo solo su una RTX 5060 da 8 GB; su Mac, con Qwen4 su un MacBook Air M2 da 8 GB (15 token/s).
 
 Due modi per averlo:
-- **il pacchetto** (`Vertex-…-windows.zip`, o `Vertex-…-mac.dmg` con l'app per Mac): si apre e si usa, non serve altro. Dentro ci sono le istruzioni per chi lo prova;
-- **questo repository**: serve Node 24 o successivo. Su Windows va anche compilato il motore (`motore/windows/compila.cmd`), altrimenti si usa solo quello ufficiale, molto più lento.
+- **il programma pronto**: su Windows `Vertex-…-windows-setup.exe`, che lo installa e mette l'icona sul desktop; su Mac `Vertex-…-mac.dmg`. Non serve altro. Per chi non vuole installare c'è anche `Vertex-…-windows.zip`, da estrarre e aprire;
+- **il codice sorgente**, per chi vuole modificarlo: serve Node 24 o successivo. Su Windows va anche compilato il motore (`motore/windows/compila.cmd`), altrimenti si usa solo quello ufficiale, molto più lento.
 
 ## Avvio
-Ci sono due interfacce, con le stesse chat e lo stesso modello in memoria:
+Ci sono più modi di aprirlo, con le stesse chat e lo stesso modello in memoria:
 
+- **nella sua finestra**: l'icona di Vertex, se è installato. Chiudendola si chiude tutto
 - **nel browser**: doppio clic su `vertex.cmd` (Windows) o `vertex.command` (Mac)
 - **nel terminale**: doppio clic su `terminale.cmd` o `terminale.command`. Trascinandoci sopra una cartella, ci si lavora dentro. Nessun server di rete: la porta si apre solo se si chiede il browser.
 

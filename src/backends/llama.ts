@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DIRS, loadSettings, registra, RITMO, type Effort } from "../config.ts";
-import { decFisso, tr } from "../lingua.ts";
+import { decFisso, locale, tr } from "../lingua.ts";
 import { GUASTO, jobs, mancanti } from "../downloads.ts";
 import { sistema } from "../sistema/index.ts";
 import { thinkingOptions } from "../engine.ts";
@@ -209,7 +209,7 @@ export async function openLlama(o: Open): Promise<Backend> {
   // Alcuni template rifiutano certe combinazioni: si provano senza generare nulla e si tiene la prima accettata.
   const thinking: any = {}; for (const e of ["minimo", "normale", "alto"] as Effort[]) for (const x of thinkingOptions(e, { levels, effort })) { thinking[e] = x; if (await http.json("/apply-template", { messages: [{ role: "user", content: "a" }], ...x }).then(() => true, () => false)) break; }
   return {
-    lento: riserva ? tr("Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.") : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
+    lento: riserva ? tr("Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.") : fatto && chiesta > fatto.ctx ? tr`La finestra di ${chiesta.toLocaleString(locale())} token scelta nelle impostazioni qui non sta in memoria: uso ${fatto.ctx.toLocaleString(locale())}. Con "Automatica" la sceglie sempre Vertex.` : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
     label: l.label, piano: fatto && (() => fatto.intero ? tr`tutto in memoria, blocchi da ${fatto.ub}` : tr`${Math.round(fatto.cache / w!.experts * 100)}% degli esperti in memoria (${fatto.cache} MB), blocchi da ${fatto.ub}`), ctx: props.default_generation_settings?.n_ctx || o.ctx, ...proc,
     stop: () => { if (proc.alive()) dimenticaCadute(o.model.id, l.label); return proc.stop(); },
     caps: { slots: true, tokenize: true, grammar: true, levels, effort, resize: false }, thinking,
