@@ -3,11 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { sistema } from "./sistema/index.ts";
+import { impostaLingua } from "./lingua.ts";
 import { trasloca } from "./trasloco.ts";
 
+let delSistema: string | undefined; const linguaSistema = () => delSistema ??= /^it\b/i.test(sistema.lingua()) ? "it" : "en";
 export const HOME = os.homedir();
 export const DATA = process.env.VERTEX_DATA || sistema.dati;
-if (!process.env.VERTEX_DATA) trasloca(path.join(path.dirname(DATA), "Nocciolo"), DATA);
+// Le impostazioni non si sono ancora lette: se il trasloco non riesce, il motivo si dice nella lingua del computer.
+if (!process.env.VERTEX_DATA) { impostaLingua(process.env.VERTEX_LINGUA || linguaSistema()); trasloca(path.join(path.dirname(DATA), "Nocciolo"), DATA); }
 export const DIRS = {
   data: DATA,
   engine: path.join(DATA, "engine"),
@@ -43,6 +46,7 @@ export interface Settings {
   lmstudio: { url: string; key: string };
   servers: Server[];
   mcp: Record<string, Mcp>; // server MCP, nello stesso formato usato dagli altri programmi ("mcpServers")
+  lingua: "auto" | "it" | "en"; // auto: italiano se il computer è in italiano, altrimenti inglese
   tema: "chiaro" | "scuro" | "sistema";
   terminale: "auto" | "chiaro" | "scuro"; // colori dell'interfaccia nel terminale: auto segue lo sfondo della finestra
   ritmo: number;            // percentuale di tempo al lavoro (100 = pieno). Più basso scalda meno: solo dove il motore lo sa fare
@@ -51,7 +55,7 @@ export interface Settings {
 const DEFAULTS: Settings = {
   v: 2, model: "", ctx: 0, effort: "minimo", instructions: "", temperature: 0.7, idleMinutes: 15, kvDiskMB: 6000,
   modelDirs: [path.join(DATA, "models"), path.join(HOME, ".lmstudio", "models")], modelFiles: [], extraArgs: [],
-  lmstudio: { url: "http://127.0.0.1:1234", key: "" }, servers: [], mcp: {}, tema: "chiaro", terminale: "auto", ritmo: 100, api: false,
+  lmstudio: { url: "http://127.0.0.1:1234", key: "" }, servers: [], mcp: {}, lingua: "auto", tema: "chiaro", terminale: "auto", ritmo: 100, api: false,
 };
 const FILE = path.join(DATA, "settings.json"), ROTTO = path.join(DATA, "settings-illeggibile.json");
 /** Il motore rilegge questo file ogni secondo, quindi il ritmo cambia anche a metà risposta. */
@@ -87,6 +91,7 @@ export function saveSettings(patch: Partial<Settings>): Settings {
   if (Array.isArray(patch.modelFiles)) next.modelFiles = patch.modelFiles.filter(x => typeof x?.path === "string" && path.isAbsolute(x.path) && /\.gguf$/i.test(x.path)).slice(0, 500).map(x => ({ path: x.path, da: Number(x.da) || Date.now() }));
   if (patch.lmstudio && http(patch.lmstudio.url)) next.lmstudio = { url: http(patch.lmstudio.url), key: String(patch.lmstudio.key ?? cur.lmstudio.key) };
   if (Array.isArray(patch.servers)) next.servers = patch.servers.filter(s => s?.name && http(s.url)).slice(0, 20).map(s => ({ name: String(s.name).replace(/[:\s]+/g, "-").slice(0, 40), url: http(s.url), key: String(s.key || ""), ctx: Number(s.ctx) > 0 ? clampInt(s.ctx, 2048, 2097152, 8192) : undefined, vision: !!s.vision }));
+  if (patch.lingua && ["auto", "it", "en"].includes(patch.lingua)) next.lingua = patch.lingua;
   if (patch.tema && ["chiaro", "scuro", "sistema"].includes(patch.tema)) next.tema = patch.tema; if (patch.terminale && ["auto", "chiaro", "scuro"].includes(patch.terminale)) next.terminale = patch.terminale; if (typeof patch.api === "boolean") next.api = patch.api;
   if (patch.mcp && typeof patch.mcp === "object") {
     const testi = (o: any) => Object.fromEntries(Object.entries(o && typeof o === "object" ? o : {}).slice(0, 50).map(([k, v]) => [k, String(v)])), out: Settings["mcp"] = {};
@@ -96,5 +101,9 @@ export function saveSettings(patch: Partial<Settings>): Settings {
   if (patch.ritmo !== undefined) { next.ritmo = clampInt(patch.ritmo, 20, 100, cur.ritmo); fs.writeFileSync(RITMO, String(next.ritmo)); }
   fs.writeFileSync(FILE + ".tmp", JSON.stringify(next, null, 2));
   fs.renameSync(FILE + ".tmp", FILE);
-  return next;
+  impostaLingua(linguaDi(next)); return next;
 }
+
+/** La lingua da usare con queste impostazioni. VERTEX_LINGUA vince su tutto: serve alle prove. */
+export const linguaDi = (s: Pick<Settings, "lingua"> = loadSettings()): string => process.env.VERTEX_LINGUA || (s.lingua !== "auto" ? s.lingua : linguaSistema());
+impostaLingua(linguaDi());

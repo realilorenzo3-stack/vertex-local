@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DIRS, loadSettings } from "./config.ts";
+import { tr } from "./lingua.ts";
 
 export interface Model {
   id: string; name: string; engine: "llama" | "strata" | "lmstudio" | "server"; path: string;
@@ -31,17 +32,17 @@ export function readGguf(file: string, sizes?: Map<string, number>): Record<stri
       base += pos; pos = 0;
       if (n > buf.length) buf = Buffer.alloc(n);
       len = fs.readSync(fd, buf, 0, buf.length, base);
-      if (n > len) throw new Error("GGUF troncato");
+      if (n > len) throw new Error(tr("GGUF troncato"));
     };
     const u32 = () => { need(4); const v = buf.readUInt32LE(pos); pos += 4; return v; };
     const u64 = () => { need(8); const v = Number(buf.readBigUInt64LE(pos)); pos += 8; return v; };
-    const str = () => { const n = u64(); if (n > 1 << 26) throw new Error("GGUF non valido"); need(n); const s = buf.toString("utf8", pos, pos + n); pos += n; return s; };
+    const str = () => { const n = u64(); if (n > 1 << 26) throw new Error(tr("GGUF non valido")); need(n); const s = buf.toString("utf8", pos, pos + n); pos += n; return s; };
     const size = [1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8];
     const skip = (n: number) => { if (pos + n <= len) pos += n; else { base += pos + n; pos = 0; len = fs.readSync(fd, buf, 0, buf.length, base); } };
     const val = (t: number): any => {
       if (t === 8) return str();
       if (t === 9) { const et = u32(), n = u64(); if (et === 8) for (let i = 0; i < n; i++) skip(u64()); else if (et === 9) for (let i = 0; i < n; i++) val(9); else if (n > 512 || et === 6) skip(n * size[et]); else return Array.from({ length: n }, () => val(et)); return undefined; }
-      if (!(t in size)) throw new Error("tipo GGUF sconosciuto");
+      if (!(t in size)) throw new Error(tr("tipo GGUF sconosciuto"));
       need(size[t]); const p = pos; pos += size[t];
       switch (t) {
         case 0: return buf.readUInt8(p); case 1: return buf.readInt8(p); case 2: return buf.readUInt16LE(p); case 3: return buf.readInt16LE(p);
@@ -49,7 +50,7 @@ export function readGguf(file: string, sizes?: Map<string, number>): Record<stri
         case 10: return Number(buf.readBigUInt64LE(p)); case 11: return Number(buf.readBigInt64LE(p)); default: return buf.readDoubleLE(p);
       }
     };
-    need(4); if (buf.toString("latin1", 0, 4) !== "GGUF") throw new Error("non è un GGUF"); pos = 4;
+    need(4); if (buf.toString("latin1", 0, 4) !== "GGUF") throw new Error(tr("non è un GGUF")); pos = 4;
     u32(); const nt = u64(), n = u64(); const out: Record<string, any> = {};
     for (let i = 0; i < n; i++) { const k = str(), v = val(u32()); if (v !== undefined) out[k] = v; }
     if (sizes) {
@@ -111,6 +112,8 @@ export function strataControl(): string | undefined {
   } catch { return undefined; }
 }
 
+/** Le parti di un modello diviso si chiamano "NOME-00001-of-00003.gguf", e il motore pretende proprio quel nome. coda: ciò che ci hanno aggiunto il browser o il Finder, come " (1)" o " copia". */
+export const parteDi = (nome: string) => { const p = /^(.+)-(\d{5})-of-(\d{5})(.{0,20})\.gguf$/i.exec(nome); return p && +p[3] > 1 ? { base: p[1], n: +p[2], di: p[3], coda: p[4] } : undefined; };
 /** Il nome del file di un modello senza estensione né numero della parte. Non è sempre il suo id: vedi doppioni(). */
 export const nomeFile = (f: string) => path.basename(f).replace(/\.gguf$/i, "").replace(/-00001-of-\d+$/, "");
 /** Autori diversi danno lo stesso nome a file diversi (l'originale di unsloth e una sua modifica): si mostrano tutti e due, il secondo con il nome della sua cartella accanto.
@@ -149,7 +152,7 @@ export function listModels(): Model[] {
   for (const { root, files, scelto, da } of posti) {
     for (const f of scelto ? [scelto] : files) {
       const b = path.basename(f);
-      if (ACCOMPAGNA.test(b) || BOZZE.test(f) || /-0000[2-9]-of-|-000[1-9]\d-of-/.test(b)) continue;
+      if (ACCOMPAGNA.test(b) || BOZZE.test(f) || /-0000[2-9]-of-|-000[1-9]\d-of-/.test(b) || parteDi(b)?.coda) continue; // con un nome cambiato il motore non trova le altre parti
       if (visti.has(f)) continue; visti.add(f); const id = nomeFile(f);
       const mm = files.find(x => path.dirname(x) === path.dirname(f) && /mmproj/i.test(path.basename(x)));
       const st = fs.statSync(f), m = ggufMeta(f, st.mtimeMs), arch = m["general.architecture"], moe = Number(m[arch + ".expert_count"]) > 0 || undefined; if (arch === "dflash" || arch === "clip") continue;

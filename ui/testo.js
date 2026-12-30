@@ -3,11 +3,12 @@ import { marked } from "/lib/marked.js";
 import DOMPurify from "/lib/purify.js";
 import hljs from "/lib/highlight.js";
 import { copia, el, icona } from "/base.js";
+import { tr } from "/lingua.js";
 marked.setOptions({ gfm: true, breaks: true });
 export function md(box, testo) {
   box.innerHTML = DOMPurify.sanitize(marked.parse(testo), { FORBID_TAGS: ["style", "form", "input", "iframe", "button", "select", "textarea"], FORBID_ATTR: ["style", "id"] });
   for (const a of box.querySelectorAll("a")) { a.target = "_blank"; a.rel = "noopener noreferrer"; } for (const t of box.querySelectorAll("table")) { const w = el("div.tabella"); t.replaceWith(w); w.append(t); }
-  for (const p of box.querySelectorAll("pre")) { const c = p.querySelector("code"), lingua = /language-([\w+#-]+)/.exec(c?.className || "")?.[1] || ""; if (c && lingua && hljs.getLanguage(lingua)) try { c.innerHTML = hljs.highlight(c.textContent, { language: lingua }).value; } catch {} const b = el("button", { type: "button" }, icona("copia"), "Copia"), w = el("div.codice", el("div.barra", el("span", lingua), b)); p.replaceWith(w); w.append(p); b.onclick = () => copia(p.textContent, b); }
+  for (const p of box.querySelectorAll("pre")) { const c = p.querySelector("code"), lingua = /language-([\w+#-]+)/.exec(c?.className || "")?.[1] || ""; if (c && lingua && hljs.getLanguage(lingua)) try { c.innerHTML = hljs.highlight(c.textContent, { language: lingua }).value; } catch {} const b = el("button", { type: "button" }, icona("copia"), tr("Copia")), w = el("div.codice", el("div.barra", el("span", lingua), b)); p.replaceWith(w); w.append(p); b.onclick = () => copia(p.textContent, b); }
 }
 const LINGUE = { ts: "typescript", tsx: "typescript", js: "javascript", mjs: "javascript", jsx: "javascript", py: "python", rs: "rust", cs: "csharp", yml: "yaml", sh: "bash", html: "xml", vue: "xml", svg: "xml", kt: "kotlin", rb: "ruby", md: "markdown" };
 const colora = (righe, file) => { const e = file.split(".").pop().toLowerCase(), l = LINGUE[e] || e; if (!hljs.getLanguage(l) || righe.length > 3000) return null; try { return hljs.highlight(righe.join("\n"), { language: l, ignoreIllegals: true }).value.split("\n"); } catch { return null; } };

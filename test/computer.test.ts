@@ -71,3 +71,11 @@ test("motore caduto: la connessione cade prima del processo, e il registro si me
   await assert.rejects(fetch(url + "/x")); assert.equal(p.alive(), true); assert.equal(await p.finito(50), false); assert.equal(await p.finito(10000), true); assert.equal(esito, 3); assert.equal(p.alive(), false);
   const reg = path.join(DIRS.logs, "motore-caduta.log"); for (let i = 0; i < 40 && !fs.existsSync(reg); i++) await new Promise(k => setTimeout(k, 50)); assert.match(fs.readFileSync(reg, "utf8"), /ultima riga/);
 });
+
+test("un modello aggiunto dall'utente: 'adatto' solo se gli esperti stanno fra scheda e RAM", async () => {
+  const { giudizioCon } = await import("../src/computer.ts"), P = JSON.parse(fs.readFileSync(new URL("../src/pesi.json", import.meta.url), "utf8"));
+  const di = (id: string, ram = 16) => giudizioCon({ ...P[id], id, path: "", aggiunto: true } as any, P[id].w, 7151, ram * 700, true).testo;
+  for (const id of ["qwen4", "inkling", "gemma26"]) assert.equal(di(id), "adatto a questo PC", id);
+  // Qwen4 a 4 bit: 20,9 GB di esperti. Con 16 GB di RAM una parte resta sul disco, con 32 no.
+  assert.match(di("qwen4/Q4_K_XL"), /si legge dal disco mentre scrive, quindi è lento/); assert.equal(di("qwen4/Q4_K_XL", 32), "adatto a questo PC");
+});

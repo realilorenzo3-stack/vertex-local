@@ -1,6 +1,7 @@
 // Quali modelli proporre su questo computer, e che cosa aspettarsi da quelli che ci sono già.
 import os from "node:os";
 import { sistema } from "./sistema/index.ts";
+import { dopo, tr } from "./lingua.ts";
 import { kvMB, weigh, type Model, type Weights } from "./models.ts";
 
 /** GB di memoria comune a processore e scheda. Infinity dove la scheda ha la sua: lì i modelli sono scelti per 8 GB di VRAM e 16 di RAM. */
@@ -12,29 +13,29 @@ export interface Suggested { id: string; name: string; repo: string; files: stri
 type Misure = [gb: number, valori: string][];
 /** Pochi modelli, tutti provati su 8 GB di VRAM e 16 GB di RAM. Qwen4 e Inkling anche su un Mac da 8 GB. L'ordine è quello in cui si consigliano. */
 export const CATALOG: Suggested[] = [
-  { id: "qwen4", name: "Qwen4 35B A3B", repo: "unsloth/Qwen4-35B-A3B-GGUF", files: ["UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf", "mmproj-F16.gguf"], rev: "3260a77d6f04ad2a5b227b1915b6a1d148140fad", gb: 24.3, note: "Il più capace per codice, strumenti e testi lunghi. Vede le immagini", misure: [[8, "71-78"], [6, "60-62"]], mac: [[8, "11-15"]] },
-  { id: "inkling", name: "Inkling 2 Mini", repo: "unsloth/Inkling-2-Mini-GGUF", files: ["Inkling-2-Mini-UD-Q2_K_XL.gguf", "mmproj-F16.gguf"], rev: "8078d149286eec7193795413b9e0643da6d11fa1", gb: 9.8, note: "Occupa poco disco. Vede le immagini", misure: [[8, "61-68"], [6, "51-53"]], mac: [[8, "6-7"]] },
-  { id: "gemma26", name: "Gemma 4 26B A4B", repo: "unsloth/gemma-4-26B-A4B-it-qat-GGUF", files: ["gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf", "mmproj-BF16.gguf"], rev: "7b92b5b28818151e8669af2e45e88d6086f490dd", gb: 15.4, grande: true, note: "Ottimo in italiano. Vede le immagini", misure: [[8, "50-54"], [6, "25-30"]] },
-  { id: "bonsai", name: "Ternary Bonsai 2.5 27B", repo: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", files: ["Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"], rev: "28a7093cc25bc151cc2b284c5570f12ce343fdcf", gb: 6.9, grande: true, note: "Qwen3.8 27B compresso a tre valori: forte in codice e problemi, meno preciso in italiano", misure: [[8, "65-110"]] },
-  { id: "gemma", name: "Gemma 4 12B", repo: "lmstudio-community/gemma-4-12B-it-QAT-GGUF", files: ["gemma-4-12B-it-QAT-Q4_0.gguf", "mmproj-gemma-4-12B-it-QAT-BF16.gguf"], rev: "aaec3dd9d1012557147a627142759994d1fd8d37", gb: 7.2, note: "Il più rapido ad avviarsi, vede le immagini", misure: [[8, "16-18"]] },
+  { id: "qwen4", name: "Qwen4 35B A3B", repo: "unsloth/Qwen4-35B-A3B-GGUF", files: ["UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf", "mmproj-F16.gguf"], rev: "3260a77d6f04ad2a5b227b1915b6a1d148140fad", gb: 24.3, note: dopo("Il più capace per codice, strumenti e testi lunghi. Vede le immagini"), misure: [[8, "71-78"], [6, "60-62"]], mac: [[8, "11-15"]] },
+  { id: "inkling", name: "Inkling 2 Mini", repo: "unsloth/Inkling-2-Mini-GGUF", files: ["Inkling-2-Mini-UD-Q2_K_XL.gguf", "mmproj-F16.gguf"], rev: "8078d149286eec7193795413b9e0643da6d11fa1", gb: 9.8, note: dopo("Occupa poco disco. Vede le immagini"), misure: [[8, "61-68"], [6, "51-53"]], mac: [[8, "6-7"]] },
+  { id: "gemma26", name: "Gemma 4 26B A4B", repo: "unsloth/gemma-4-26B-A4B-it-qat-GGUF", files: ["gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf", "mmproj-BF16.gguf"], rev: "7b92b5b28818151e8669af2e45e88d6086f490dd", gb: 15.4, grande: true, note: dopo("Ottimo in italiano. Vede le immagini"), misure: [[8, "50-54"], [6, "25-30"]] },
+  { id: "bonsai", name: "Ternary Bonsai 2.5 27B", repo: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", files: ["Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf", "Ternary-Bonsai-2.5-27B-mmproj-Q8_0.gguf"], rev: "28a7093cc25bc151cc2b284c5570f12ce343fdcf", gb: 6.9, grande: true, note: dopo("Qwen3.8 27B compresso a tre valori: forte in codice e problemi, meno preciso in italiano"), misure: [[8, "65-110"]] },
+  { id: "gemma", name: "Gemma 4 12B", repo: "lmstudio-community/gemma-4-12B-it-QAT-GGUF", files: ["gemma-4-12B-it-QAT-Q4_0.gguf", "mmproj-gemma-4-12B-it-QAT-BF16.gguf"], rev: "aaec3dd9d1012557147a627142759994d1fd8d37", gb: 7.2, note: dopo("Il più rapido ad avviarsi, vede le immagini"), misure: [[8, "16-18"]] },
   // Più grandi di VRAM e RAM insieme: solo con il motore di Vertex. Il disco lavora a ogni parola, quindi le velocità dipendono dall'SSD.
-  { id: "nemotron", name: "Nemotron 3.5 Bolt 74B", repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF", files: ["NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"], rev: "e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246", gb: 22, grande: true, lento: true, note: "Grande e affidabile, anche in italiano e con gli strumenti", misure: [[8, "12-16"]] },
-  { id: "flash", name: "Qwen3.8 Flash-Next", repo: "unsloth/Qwen3.8-Flash-Next-GGUF", files: [1, 2, 3].map(i => `UD-IQ2_XS/Qwen3.8-Flash-Next-UD-IQ2_XS-0000${i}-of-00003.gguf`), rev: "f5d175de2cf7f720d45d6064019a81fcf056e986", gb: 75.8, grande: true, lento: true, note: "Enorme. Per domande difficili, non per lavorare tutto il giorno", misure: [[8, "4-7"]] },
-  { id: "llama70", name: "Llama 3.3 70B", repo: "bartowski/Llama-3.3-70B-Instruct-GGUF", files: ["Llama-3.3-70B-Instruct-IQ2_XXS.gguf"], bozza: { repo: "bartowski/Llama-3.2-1B-Instruct-GGUF", file: "Llama-3.2-1B-Instruct-Q4_K_M.gguf", rev: "067b946cf014b7c697f3654f621d577a3e3afd1c" }, rev: "b6c5c9f176f3279204034e1d16d393105e95cb88", gb: 19.9, grande: true, lento: true, note: "Per qualche domanda, non per lavorare sui file", misure: [[8, "2-8"]] },
-  { id: "ripple", name: "Ripple 65B Preview", repo: "AtomicChat/Ripple-65B-Preview-GGUF", files: ["Ripple-65B-Preview-AD-IQ2_XXS.gguf"], bozza: { repo: "Beinsezii/Ripple-65B-Preview-DFlash2-GGUF", file: "Ripple-65B-Preview-DFlash2-Q4_0.gguf", rev: "de43be00d552bbb603955c37fe6d378f2c59abe9" }, rev: "df550a7178a87bbfb6ee2bdbd37603c553d536ee", gb: 22.3, grande: true, lento: true, note: "In italiano scende sotto le 2 parole al secondo", misure: [[8, "2-8"]] },
+  { id: "nemotron", name: "Nemotron 3.5 Bolt 74B", repo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF", files: ["NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB.gguf"], rev: "e0fecb69cb3e5e4c5e8a056fa2aec98c78e91246", gb: 22, grande: true, lento: true, note: dopo("Grande e affidabile, anche in italiano e con gli strumenti"), misure: [[8, "12-16"]] },
+  { id: "flash", name: "Qwen3.8 Flash-Next", repo: "unsloth/Qwen3.8-Flash-Next-GGUF", files: [1, 2, 3].map(i => `UD-IQ2_XS/Qwen3.8-Flash-Next-UD-IQ2_XS-0000${i}-of-00003.gguf`), rev: "f5d175de2cf7f720d45d6064019a81fcf056e986", gb: 75.8, grande: true, lento: true, note: dopo("Enorme. Per domande difficili, non per lavorare tutto il giorno"), misure: [[8, "4-7"]] },
+  { id: "llama70", name: "Llama 3.3 70B", repo: "bartowski/Llama-3.3-70B-Instruct-GGUF", files: ["Llama-3.3-70B-Instruct-IQ2_XXS.gguf"], bozza: { repo: "bartowski/Llama-3.2-1B-Instruct-GGUF", file: "Llama-3.2-1B-Instruct-Q4_K_M.gguf", rev: "067b946cf014b7c697f3654f621d577a3e3afd1c" }, rev: "b6c5c9f176f3279204034e1d16d393105e95cb88", gb: 19.9, grande: true, lento: true, note: dopo("Per qualche domanda, non per lavorare sui file"), misure: [[8, "2-8"]] },
+  { id: "ripple", name: "Ripple 65B Preview", repo: "AtomicChat/Ripple-65B-Preview-GGUF", files: ["Ripple-65B-Preview-AD-IQ2_XXS.gguf"], bozza: { repo: "Beinsezii/Ripple-65B-Preview-DFlash2-GGUF", file: "Ripple-65B-Preview-DFlash2-Q4_0.gguf", rev: "de43be00d552bbb603955c37fe6d378f2c59abe9" }, rev: "df550a7178a87bbfb6ee2bdbd37603c553d536ee", gb: 22.3, grande: true, lento: true, note: dopo("In italiano scende sotto le 2 parole al secondo"), misure: [[8, "2-8"]] },
 ];
 const parti = (n: string, k: number) => Array.from({ length: k }, (_, i) => `${n}-${String(i + 1).padStart(5, "0")}-of-${String(k).padStart(5, "0")}.gguf`);
 /** Per i Mac. Gemma 4 26B: con 8 GB una versione più leggera, da 16 la stessa di Windows. Con più memoria: gli stessi modelli meno compressi, e un fratello maggiore di Qwen4 con la stessa struttura. `da`: i GB da cui stanno tutti in memoria,
  *  secondo la stima del motore (prove/piani.mjs nel laboratorio, tabella in motore/macos/LEGGIMI.md). `fino`: i GB oltre i quali non serve. Chi viene dopo vince. Senza `mac` la pagina dice che è calcolato e non provato. */
 const GRANDI: (Partial<Suggested> & { id: string; da: number; fino?: number })[] = [
   // Provata su un M2 da 8 GB: 10,9 token/s, 3 lavori sui file su 3. Senza la parte per le immagini, che con 8 GB di solito non ci sta.
-  { id: "gemma26", da: 8, fino: 15, repo: "unsloth/gemma-4-26B-A4B-it-GGUF", files: ["gemma-4-26B-A4B-it-UD-IQ2_M.gguf"], rev: "c099eb48e663fd284577b04978a94ffccb261841", gb: 10, pesi: "gemma26/IQ2_M", note: "Occupa meno della metà di Qwen4 sul disco. Solo testo", mac: [[8, "10-11"]] },
+  { id: "gemma26", da: 8, fino: 15, repo: "unsloth/gemma-4-26B-A4B-it-GGUF", files: ["gemma-4-26B-A4B-it-UD-IQ2_M.gguf"], rev: "c099eb48e663fd284577b04978a94ffccb261841", gb: 10, pesi: "gemma26/IQ2_M", note: dopo("Occupa meno della metà di Qwen4 sul disco. Solo testo"), mac: [[8, "10-11"]] },
   // Con 16 GB il 53% degli esperti sta in memoria, da 24 GB tutti.
   { id: "gemma26", da: 16 },
-  { id: "inkling", da: 32, files: ["Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"], gb: 18.3, pesi: "inkling/Q4_K_XL", note: "Versione meno compressa, più precisa. Vede le immagini" },
+  { id: "inkling", da: 32, files: ["Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-F16.gguf"], gb: 18.3, pesi: "inkling/Q4_K_XL", note: dopo("Versione meno compressa, più precisa. Vede le immagini") },
   { id: "nemotron", da: 32 },
-  { id: "qwen4", da: 48, files: [...parti("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL", 2), "mmproj-F16.gguf"], gb: 37.1, pesi: "qwen4/Q4_K_XL", note: "Il più capace per codice, strumenti e testi lunghi, in versione meno compressa. Vede le immagini" },
-  { id: "flash", da: 64, files: [...parti("UD-IQ2_XS/Qwen3.8-Flash-Next-UD-IQ2_XS", 3), "mmproj-F16.gguf"], gb: 76.7, note: "177 miliardi di parametri, fatto come Qwen4. Vede le immagini" },
+  { id: "qwen4", da: 48, files: [...parti("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL", 2), "mmproj-F16.gguf"], gb: 37.1, pesi: "qwen4/Q4_K_XL", note: dopo("Il più capace per codice, strumenti e testi lunghi, in versione meno compressa. Vede le immagini") },
+  { id: "flash", da: 64, files: [...parti("UD-IQ2_XS/Qwen3.8-Flash-Next-UD-IQ2_XS", 3), "mmproj-F16.gguf"], gb: 76.7, note: dopo("177 miliardi di parametri, fatto come Qwen4. Vede le immagini") },
   { id: "flash", da: 128, files: [...parti("UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL", 4), "mmproj-F16.gguf"], gb: 112.2, pesi: "flash/Q4_K_XL" },
 ];
 /** Sui Mac Gemma 4 26B viene prima di Inkling: con 8 GB è più veloce (10-11 token/s contro 6-7) e pesa uguale sul disco. */
@@ -53,8 +54,8 @@ export const perPrimo = (l: Model[], adatto = (m: Model) => giudizioDi(m)?.si !=
 
 /** Che cosa aspettarsi da un modello su un Mac, prima di caricarlo. Conto veloce sui pesi: il piano vero lo fa piano.ts al momento di caricarlo. */
 export function giudizio(m: Pick<Model, "moe">, w: Weights, mem: number): { si: boolean; testo: string } {
-  const base = w.rest + kvMB(w, 8192, 1024) + 400, tutto = base + w.experts; if (tutto <= mem) return { si: true, testo: "sta tutto in memoria" };
-  if (m.moe && mem - base >= Math.max(500, w.experts * .06)) return { si: true, testo: `${Math.round((mem - base) / w.experts * 100)}% degli esperti in memoria, gli altri letti dal disco` };
-  return { si: false, testo: "troppo grande per questo computer" };
+  const base = w.rest + kvMB(w, 8192, 1024) + 400, tutto = base + w.experts; if (tutto <= mem) return { si: true, testo: tr("sta tutto in memoria") };
+  if (m.moe && mem - base >= Math.max(500, w.experts * .06)) return { si: true, testo: tr`${Math.round((mem - base) / w.experts * 100)}% degli esperti in memoria, gli altri letti dal disco` };
+  return { si: false, testo: tr("troppo grande per questo computer") };
 }
 export function giudizioDi(m: Model): { si: boolean; testo: string } | undefined { if (!sistema.capienza || m.engine !== "llama") return undefined; try { return giudizio(m, weigh(m), sistema.capienza); } catch { return undefined; } }

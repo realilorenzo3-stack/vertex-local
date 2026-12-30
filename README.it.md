@@ -11,7 +11,7 @@ Vertex è la vetta di una montagna: si può sempre salire più in alto. Fino all
 | Memoria | 16 GB di RAM | 8 GB, meglio di più |
 | Spazio | 3 GB per il motore, più 7-24 GB per un modello | 7-24 GB per un modello |
 
-La pagina **Modelli** riconosce il computer e dice, prima di scaricare, quali modelli ci girano e quanto veloci. AMD e Intel non sono ancora supportate. Se hai già un modello in formato GGUF, nella stessa pagina premi **Aggiungi un modello dal PC** e scegli il file: Vertex lo usa da dove si trova, senza copiarlo. Se il modello legge le immagini, tieni accanto anche il suo file `mmproj`. Provato a fondo solo su una RTX 5060 da 8 GB; su Mac, con Qwen4 su un MacBook Air M2 da 8 GB (15 token/s).
+La pagina **Modelli** riconosce il computer e dice, prima di scaricare, quali modelli ci girano e quanto veloci. AMD e Intel non sono ancora supportate. Se hai già un modello in formato GGUF, nella stessa pagina premi **Aggiungi un modello dal PC** e scegli il file: Vertex lo usa da dove si trova, senza copiarlo. Se il modello è diviso in più parti, tienile nella stessa cartella e scegline una qualsiasi, o tutte. Se il browser ha cambiato il nome di una parte (per esempio aggiungendo "(1)"), Vertex propone di rimetterlo a posto. Se il modello legge le immagini, tieni accanto anche il suo file `mmproj`. Provato a fondo solo su una RTX 5060 da 8 GB; su Mac, con Qwen4 su un MacBook Air M2 da 8 GB (15 token/s).
 
 Due modi per averlo:
 - **il pacchetto** (`Vertex-…-windows.zip`, o `Vertex-…-mac.dmg` con l'app per Mac): si apre e si usa, non serve altro. Dentro ci sono le istruzioni per chi lo prova;
@@ -37,6 +37,8 @@ Dal terminale, nella cartella del progetto (su Mac `node bin/vertex.js` al posto
 | `.\vertex controlla` | dice se il computer è adatto e scrive un resoconto da mandare se qualcosa non va, senza chat né dati personali |
 | `.\vertex controlla --prova` | lo stesso, e in più misura quanto va veloce davvero (un minuto o due) |
 | `.\vertex --help` | tutte le opzioni |
+
+**Italiano o inglese**: Vertex parla la lingua del computer. Si cambia in **Impostazioni**, o con `/lingua` nel terminale. I comandi hanno anche il nome inglese (`.\vertex models`, `.\vertex check`). Una chat tiene la lingua con cui è nata.
 
 Le finestre aperte insieme condividono il modello: lo tiene la prima. Se la chiudi, la successiva lo ricarica.
 

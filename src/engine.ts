@@ -5,8 +5,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { sistema } from "./sistema/index.ts";
 import { DIRS, loadSettings, registra, type Effort } from "./config.ts";
+import { tr } from "./lingua.ts";
 import type { Model } from "./models.ts";
-import { errorText, type Backend, type Caps } from "./backends/types.ts";
+import { errorText, nomeMotore, type Backend, type Caps } from "./backends/types.ts";
 import { openLlama, findLlama } from "./backends/llama.ts";
 import { openStrata } from "./backends/strata.ts";
 import { openLms, openServer } from "./backends/remote.ts";
@@ -46,7 +47,7 @@ async function* integro(corpo: any, b: Backend, signal?: AbortSignal): AsyncGene
   try { yield* corpo; } catch (e) { if (signal?.aborted) throw e; throw await caduto(b) || e; }
 }
 /** L'errore da mostrare se il motore è caduto. Aspetta che lo sia davvero, così il messaggio dopo trova Vertex pronto a riavviarlo. */
-const caduto = async (b: Backend) => !b.finito || await b.finito(8000) ? new Error(`Il ${b.label} si è chiuso all'improvviso. Manda di nuovo il messaggio: riparte da solo.`) : undefined;
+const caduto = async (b: Backend) => !b.finito || await b.finito(8000) ? new Error(tr`Il ${nomeMotore(b.label)} si è chiuso all'improvviso. Manda di nuovo il messaggio: riparte da solo.`) : undefined;
 export class Engine {
   model?: Model; ctx = 0; vision = false; state: "spento" | "caricamento" | "pronto" = "spento";
   b?: Backend; onState: () => void = () => {};
@@ -179,12 +180,12 @@ export class Engine {
     } finally { riposa(); }
   }
   private async scrivi(o: GenOpts): Promise<GenResult> {
-    const b = this.b; if (!b) throw new Error("Nessun modello caricato."); const t0 = Date.now(); let first = 0; const own = b.caps.slots;
+    const b = this.b; if (!b) throw new Error(tr("Nessun modello caricato.")); const t0 = Date.now(); let first = 0; const own = b.caps.slots;
     const body = { ...(b.modelName ? { model: b.modelName } : {}), messages: o.messages, ...(o.tools?.length ? { tools: o.tools } : {}), ...this.thinking(o.effort), max_tokens: o.maxTokens, temperature: o.temperature ?? loadSettings().temperature, top_p: 0.9, top_k: 20,
       ...(o.schema && b.caps.grammar ? { response_format: { type: "json_schema", json_schema: { name: "risposta", strict: true, schema: o.schema } } } : {}),
       stream: true, stream_options: { include_usage: true }, ...(own ? { cache_prompt: true, return_progress: true, ...(o.pensa !== undefined ? { reasoning_budget_tokens: o.pensa } : {}) } : {}) };
-    let r: Response; try { r = await b.chat(body, o.signal); } catch (e) { if (o.signal?.aborted) throw e; if (b.finito) { const x = await caduto(b); if (x) throw x; } throw new Error(b.label + " non risponde: " + ((e as any).cause?.message || (e as Error).message)); }
-    if (!r.ok || !r.body) throw new Error(b.label + ": " + errorText(await r.text(), r.status));
+    let r: Response; try { r = await b.chat(body, o.signal); } catch (e) { if (o.signal?.aborted) throw e; if (b.finito) { const x = await caduto(b); if (x) throw x; } throw new Error(tr`${nomeMotore(b.label)} non risponde: ${(e as any).cause?.message || (e as Error).message}`); }
+    if (!r.ok || !r.body) throw new Error(nomeMotore(b.label) + ": " + errorText(await r.text(), r.status));
     this.dirty = true;
     let content = "", reasoning = "", finish = "", usage: any = {}, tm: any = {}, buf = "", known = 0, pieces = 0, seen = 0; const calls: any[] = []; const dec = new TextDecoder();
     // Uscire dal ciclo chiude la connessione, e il motore smette di scrivere.
@@ -193,7 +194,7 @@ export class Engine {
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line.startsWith("data:")) continue; const d = line.slice(5).trim(); if (!d || d === "[DONE]") continue;
-        let j: any; try { j = JSON.parse(d); } catch { continue; } if (j.error) throw new Error(b.label + ": " + errorText(d, 500));
+        let j: any; try { j = JSON.parse(d); } catch { continue; } if (j.error) throw new Error(nomeMotore(b.label) + ": " + errorText(d, 500));
         if (j.usage) usage = j.usage; if (j.timings) tm = j.timings;
         if (j.prompt_progress) { known = j.prompt_progress.total; o.onProgress?.(j.prompt_progress.processed, j.prompt_progress.total); }
         const c = j.choices?.[0]; if (!c) continue; if (c.finish_reason) finish = c.finish_reason;

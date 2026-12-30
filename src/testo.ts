@@ -1,4 +1,5 @@
 // Leggere e riscrivere un file di testo senza rovinarlo: molti file vecchi non sono in UTF-8, e PowerShell crea file UTF-16.
+import { tr } from "./lingua.ts";
 export type Codifica = "utf8" | "utf16le" | "windows-1252";
 const BOM16 = Buffer.from([0xff, 0xfe]);
 const UFFICIO = /\.(pdf|docx?|docm|xlsx?|xlsm|pptx?|odt|ods|odp|rtf|zip|png|jpe?g|gif|webp|bmp|ico|mp[34]|exe|dll|db|sqlite)$/i;
@@ -9,7 +10,7 @@ const ALTI = "\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160
 /** Il disco è pieno: lo dicono in modo diverso il sistema e l'archivio delle chat. */
 export const pieno = (e: unknown): boolean => (e as any)?.code === "ENOSPC" || /ENOSPC|disk is full/i.test((e as Error)?.message || "");
 /** Il motivo di un errore, come va mostrato a chi usa Vertex. */
-export const motivo = (e: unknown): string => pieno(e) ? "Il disco è pieno: Vertex non riesce a salvare. Libera qualche GB e riprova." : (e as Error)?.message || String(e);
+export const motivo = (e: unknown): string => pieno(e) ? tr("Il disco è pieno: Vertex non riesce a salvare. Libera qualche GB e riprova.") : (e as Error)?.message || String(e);
 /** Il testo di un file e la codifica in cui è scritto. undefined se è un file binario. */
 export function leggi(b: Buffer): { testo: string; cod: Codifica } | undefined {
   if (b.subarray(0, 2).equals(BOM16) && b.length % 2 === 0) return { testo: b.toString("utf16le", 2), cod: "utf16le" };

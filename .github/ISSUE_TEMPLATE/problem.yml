@@ -9,5 +9,5 @@ body:
     validations: { required: true }
   - type: textarea
     id: report
-    attributes: { label: Report, description: "Page Modelli, button \"Copia il resoconto\". If the page doesn't open: `.\\vertex controlla` in a terminal. It contains no chats and no names, but have a look before you send it: issues are public.", render: text }
+    attributes: { label: Report, description: "Page Models, button \"Copy report\". If the page doesn't open: `.\\vertex check` in a terminal. It contains no chats and no names, but have a look before you send it: issues are public.", render: text }
     validations: { required: true }

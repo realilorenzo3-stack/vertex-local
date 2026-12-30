@@ -1,6 +1,7 @@
 // Contratto unico per tutti i motori. Un motore nuovo = un file che restituisce un Backend.
 import type { Effort } from "../config.ts";
 import type { Model } from "../models.ts";
+import { tr } from "../lingua.ts";
 
 export interface Caps {
   slots: boolean;        // salva e ripristina la memoria KV: ripresa delle chat e punti di ritorno
@@ -14,7 +15,7 @@ export interface Backend {
   label: string;
   ctx: number;                                  // finestra reale
   caps: Caps;
-  piano?: string;                               // che cosa sta in memoria, per la diagnosi
+  piano?(): string;                             // che cosa sta in memoria, per la diagnosi
   lento?: string;                               // perché qui sarà più lento del solito, da dire all'utente
   modelName?: string;                           // nome da mettere nella richiesta, se il server lo pretende
   thinking?: Record<Effort, object>;            // opzioni di ragionamento provate sul modello all'avvio
@@ -30,6 +31,8 @@ export interface Backend {
 }
 export interface Open { model: Model; ctx: number; vision: boolean; onExit: (esito?: number | string | null) => void; signal?: AbortSignal }
 
+/** Il nome di un motore come si mostra. Dentro Vertex (registro, cadute.json, nomi delle chat salvate su disco) resta quello italiano: la lingua può cambiare, e quei confronti no. */
+export const nomeMotore = (x: string): string => { const n = /^motore vertex (\d+)$/.exec(x)?.[1]; return n ? tr`motore vertex ${n}` : x; };
 /** Client HTTP minimo, comune a tutti. */
 export function client(base: string, key = "") {
   const headers = { "content-type": "application/json", ...(key ? { authorization: "Bearer " + key } : {}) };
@@ -40,5 +43,5 @@ export function client(base: string, key = "") {
   return { raw, json };
 }
 export function errorText(t: string, status: number): string {
-  try { const j = JSON.parse(t), e = j.error ?? j; return String(typeof e === "string" ? e : e.message ?? e.error ?? t).slice(0, 400); } catch { return (t || "errore " + status).slice(0, 400); }
+  try { const j = JSON.parse(t), e = j.error ?? j; return String(typeof e === "string" ? e : e.message ?? e.error ?? t).slice(0, 400); } catch { return (t || tr`errore ${status}`).slice(0, 400); }
 }

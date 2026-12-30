@@ -3,6 +3,8 @@ import fs from "node:fs"; import os from "node:os"; import path from "node:path"
 export const WIN = process.platform === "win32";
 export const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "vertex-test-"));
 process.env.VERTEX_DATA = path.join(TMP, "dati");
+// Le prove leggono i testi in italiano anche su un computer in un'altra lingua.
+process.env.VERTEX_LINGUA = "it";
 // Una porta diversa da quella di sempre: Vertex può essere aperto mentre girano le prove.
 process.env.VERTEX_PORT = String(48000 + process.pid % 1500);
 /** ZIP senza compressione, per costruire file Office di prova. */

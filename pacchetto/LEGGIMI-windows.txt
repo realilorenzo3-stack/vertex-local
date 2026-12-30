@@ -21,6 +21,7 @@ COME SI AVVIA
 
 Tieni aperta la finestra nera: è il programma. Chiudendola si chiude Vertex.
 Chi preferisce il terminale può aprire terminale.cmd.
+Vertex è in italiano e in inglese: segue la lingua di Windows, e si cambia in Impostazioni.
 
 Windows può avvisare che l'autore è sconosciuto, perché il programma non è ancora firmato. Se l'hai scaricato da github.com/realilorenzo3-stack/vertex-local: Ulteriori informazioni, poi Esegui comunque. Su alcuni PC nuovi "Controllo intelligente delle app" blocca i programmi non firmati senza dare scelta: in quel caso faccelo sapere.
 

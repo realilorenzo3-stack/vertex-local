@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { leggi } from "./testo.ts";
 import "./sistema/index.ts"; // su Windows impedisce che parta un git.exe messo dentro il progetto
+import { conLingua, linguaChat, pm } from "./lingua.ts";
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "__pycache__", ".venv", "venv", ".next", "target", ".idea", ".vs", "coverage"]);
 const MAX_FILES = 20000;
@@ -34,7 +35,7 @@ export function search(root: string, src: string, glob?: string, max = 120): str
     const t = leggi(b)?.testo; if (t === undefined) continue; let here = 0;
     t.split("\n").forEach((l, i) => { if (l.length < 4000 && re.test(l)) { if (out.length < max && here < 20) { out.push(`${f}:${i + 1}: ${l.trim().slice(0, 220)}`); here++; } else more++; } });
   }
-  if (more) out.push(`[altri ${more} risultati: restringi la ricerca]`); return out;
+  if (more) out.push(pm`[altri ${more} risultati: restringi la ricerca]`); return out;
 }
 /** Troppi risultati per lo spazio disponibile: qualche riga da ogni file, invece di tutte quelle dei primi. */
 export function spread(found: string[], max: number): string {
@@ -42,11 +43,11 @@ export function spread(found: string[], max: number): string {
   for (const l of found) { const m = /^(.+?):(\d+): (.*)$/.exec(l); if (!m) { more += Number(/\d+/.exec(l)?.[0]) || 0; continue; } by.set(m[1], [...(by.get(m[1]) || []), `${m[2]}: ${m[3].slice(0, 160)}`]); }
   const take = new Map<string, string[]>(); let used = 90, shown = 0;
   for (let k = 0, any = true; any; k++) { any = false; for (const [f, l] of by) { if (k >= l.length) continue; const cost = l[k].length + 3 + (k ? 0 : f.length + 16); if (used + cost > max) continue; used += cost; shown++; any = true; take.set(f, [...(take.get(f) || []), l[k]]); } }
-  const total = found.length - (more ? 1 : 0) + more; return [...take].map(([f, l]) => `${f} (${by.get(f)!.length} righe)\n${l.map(x => "  " + x).join("\n")}`).join("\n") + `\n[mostrati ${shown} risultati di ${total}${take.size < by.size ? `, in ${take.size} file di ${by.size}` : ""}: restringi la ricerca]`;
+  const total = found.length - (more ? 1 : 0) + more; return [...take].map(([f, l]) => pm`${f} (${by.get(f)!.length} righe)\n${l.map(x => "  " + x).join("\n")}`).join("\n") + pm`\n[mostrati ${shown} risultati di ${total}${take.size < by.size ? pm`, in ${take.size} file di ${by.size}` : ""}: restringi la ricerca]`;
 }
 export const searchSafe = (root: string, src: string, glob?: string, signal?: AbortSignal) => new Promise<string[]>((ok, no) => {
-  const w = new Worker(new URL(import.meta.url), { workerData: { root, src, glob } }), end = (f: () => void) => { clearTimeout(t); signal?.removeEventListener("abort", ab); void w.terminate(); f(); };
-  const t = setTimeout(() => end(() => no(new Error("ricerca troppo lenta: usa un'espressione più semplice"))), 15000), ab = () => end(() => no(new Error("interrotto dall'utente")));
+  const w = new Worker(new URL(import.meta.url), { workerData: { root, src, glob, lingua: linguaChat() } }), end = (f: () => void) => { clearTimeout(t); signal?.removeEventListener("abort", ab); void w.terminate(); f(); };
+  const t = setTimeout(() => end(() => no(new Error(pm("ricerca troppo lenta: usa un'espressione più semplice")))), 15000), ab = () => end(() => no(new Error(pm("interrotto dall'utente"))));
   signal?.addEventListener("abort", ab, { once: true }); w.once("message", m => end(() => ok(m))); w.once("error", e => end(() => no(e)));
 });
-if (!isMainThread && workerData?.src !== undefined) parentPort!.postMessage(search(workerData.root, workerData.src, workerData.glob));
+if (!isMainThread && workerData?.src !== undefined) parentPort!.postMessage(conLingua(workerData.lingua, () => search(workerData.root, workerData.src, workerData.glob)));

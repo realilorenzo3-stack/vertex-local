@@ -1,0 +1,48 @@
+// Inglese: chat, strumenti, agenti e documenti: solo ciò che vede l'utente. Quello che legge il modello è in src/inglese.ts.
+export default {
+  // agent.ts
+  "una risposta di {0}": "a reply from {0}",
+  "ciò che ha scritto un comando": "the output of a command",
+  "un file trovato cercando": "a file found by searching",
+  "un risultato della ricerca sul web": "a web search result",
+  "In {0} ci sono frasi che sembrano ordini per il modello. Gli ho detto di non eseguirle: controlla quello che fa.": "Some text in {0} looks like orders for the model. I told it not to follow them: keep an eye on what it does.",
+  "{0} non è disponibile: il suo server è spento o non risponde.": "{0} is not available: its server is off or not responding.",
+  "Il modello {0} non è più sul PC: scegline un altro in alto a destra.": "The model {0} is no longer on this PC: choose another one at the top right.",
+  "Nessun modello trovato: scaricane uno dalla pagina Modelli.": "No model found: download one from the Models page.",
+  "chat inesistente": "this chat does not exist",
+  "Collego {0}": "Connecting {0}",
+  "Questo messaggio è già stato riassunto: non si può ripartire da qui.": "This message has already been summarized: you cannot restart from here.",
+  "{0} non legge le immagini: scegli un modello con visione.": "{0} cannot read images: choose a model with vision.",
+  "Questa chat contiene immagini e {0} non le legge.": "This chat contains images and {0} cannot read them.",
+  "Allegato": "Attachment",
+  "Carico {0}": "Loading {0}",
+  "Chat ripresa dalla memoria": "Chat restored from memory",
+  "Leggo tutto {0}, circa {1} secondi": "Reading all of {0}, about {1} seconds",
+  "Leggo tutto {0}, circa {1} minuti": "Reading all of {0}, about {1} {1:minute|minutes}",
+  "Leggo {0}: parte {1} di {2}": "Reading {0}: part {1} of {2}",
+  "Libero spazio nel contesto": "Freeing space in the context",
+  "Riassumo la conversazione, parte {0} di {1}": "Summarizing the conversation, part {0} of {1}",
+  "Riassumo la conversazione": "Summarizing the conversation",
+  "Scrivo il comando": "Writing the command",
+  "Scrivo la modifica {0}": "Writing the edit to {0}",
+  "Scrivo la modifica": "Writing the edit",
+  "Scrivo il file {0}": "Writing the file {0}",
+  "Scrivo il file": "Writing the file",
+  ", {0} caratteri": ", {0} characters",
+  "Non riesco a leggere l'immagine: il file è rovinato o in un formato insolito. L'ho tolta dalla chat, che può continuare.": "The image cannot be read: the file is damaged or in an unusual format. It has been removed from the chat, which can go on.",
+  "\n\n[Si ripeteva: riprovo]\n\n": "\n\n[It was repeating itself: trying again]\n\n",
+  "Il modello si ripeteva, riprovo": "The model was repeating itself, trying again",
+  "Continuo la risposta": "Continuing the answer",
+  "Verifico: {0}": "Checking: {0}",
+  "Nessun file è cambiato: chiedo di applicare la modifica": "No file changed: asking the model to apply the edit",
+  // context.ts
+  "Questo messaggio occupa {0} token e la finestra ne accetta {1}. Accorcialo, allega il testo come file o aumenta il contesto nelle impostazioni.": "This message takes {0} tokens and the context window accepts {1}. Shorten it, attach the text as a file, or raise the context in the settings.",
+  // mcp.ts
+  "La connessione “{0}” non parte: {1} Spegnila in questa chat, oppure controllala nella pagina Connessioni.": "The connection “{0}” does not start: {1} Turn it off in this chat, or check it on the Connections page.",
+  // agenti.ts
+  "Scrivi un nome.": "Enter a name.",
+  "Scrivi le istruzioni.": "Enter the instructions.",
+  "Scrivi il testo del comando.": "Enter the text of the command.",
+  // testo.ts
+  "Il disco è pieno: Vertex non riesce a salvare. Libera qualche GB e riprova.": "The disk is full: Vertex cannot save. Free a few GB and try again.",
+};

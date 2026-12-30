@@ -1,4 +1,5 @@
 // Impostazioni del motore per i computer con la memoria unica (Mac). Valgono ovunque si eseguano i test: "unica" si passa a mano.
+import "./setup.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

@@ -1,4 +1,5 @@
 // Il piano della memoria per qualsiasi modello a esperti, su Mac di ogni grandezza. La stima del motore qui è finta: serve a verificare le scelte.
+import "./setup.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

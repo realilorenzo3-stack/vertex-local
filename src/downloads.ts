@@ -6,6 +6,7 @@ import https from "node:https";
 import path from "node:path";
 import { motivo } from "./testo.ts";
 import { DIRS } from "./config.ts";
+import { tr } from "./lingua.ts";
 import { sistema } from "./sistema/index.ts";
 import { catalogo, MEMORIA, type Bozza } from "./consigli.ts";
 
@@ -33,7 +34,7 @@ export const jobList = (): Job[] => [...jobs.values()].map(({ ac: _a, ...j }) =>
 const richiesta = (url: string, headers: Record<string, string>, signal: AbortSignal, giri = 5) => new Promise<http.IncomingMessage>((ok, no) => {
   const r = (url.startsWith("https:") ? https : http).get(url, { headers: { "user-agent": "vertex", ...headers }, signal }, x => {
     const via = x.headers.location; if (!via || x.statusCode! < 300 || x.statusCode! > 399) return ok(x);
-    x.resume(); const poi = new URL(via, url).href; if (!giri || url.startsWith("https:") && !poi.startsWith("https:")) return no(new Error("rinvio non valido")); richiesta(poi, headers, signal, giri - 1).then(ok, no);
+    x.resume(); const poi = new URL(via, url).href; if (!giri || url.startsWith("https:") && !poi.startsWith("https:")) return no(new Error(tr("rinvio non valido"))); richiesta(poi, headers, signal, giri - 1).then(ok, no);
   }); r.on("error", no);
 });
 /** Scarica con ripresa: se la connessione cade o si chiude il programma, riparte da dove era. */
@@ -45,11 +46,11 @@ export async function fetchFile(url: string, dest: string, sha: string | undefin
   let have = fs.existsSync(part) ? fs.statSync(part).size : 0; onBytes(have);
   for (let tries = 0; ; ) {
     // Una connessione che resta muta senza cadere si riapre: da sola aspetterebbe cinque minuti.
-    const fermo = new AbortController(), orologio = setTimeout(() => fermo.abort(new Error("la connessione è rimasta ferma")), muta);
+    const fermo = new AbortController(), orologio = setTimeout(() => fermo.abort(new Error(tr("la connessione è rimasta ferma"))), muta);
     try {
       const r = await richiesta(url, have ? { range: `bytes=${have}-` } : {}, signal ? AbortSignal.any([signal, fermo.signal]) : fermo.signal), stato = r.statusCode!;
       if (stato === 416) { r.destroy(); break; }
-      if (stato < 200 || stato > 299) { r.destroy(); throw Object.assign(new Error(`download non riuscito (${stato})`), { fatal: stato < 500 && stato !== 429 }); }
+      if (stato < 200 || stato > 299) { r.destroy(); throw Object.assign(new Error(tr`download non riuscito (${stato})`), { fatal: stato < 500 && stato !== 429 }); }
       if (have && stato !== 206) { onBytes(-have); have = 0; }
       const out = fs.createWriteStream(part, { flags: have ? "a" : "w", highWaterMark: 4 << 20 }); let bad: Error | undefined; out.on("error", e => { bad = e; });
       try { for await (const c of r) { if (bad) throw bad; orologio.refresh(); have += c.length; onBytes(c.length); tries = 0; if (!out.write(c)) await new Promise<void>(k => { const via = () => { out.off("drain", via); out.off("error", via); k(); }; out.on("drain", via); out.on("error", via); }); } }
@@ -59,27 +60,27 @@ export async function fetchFile(url: string, dest: string, sha: string | undefin
   }
   if (sha) {
     onCheck?.(); const h = crypto.createHash("sha256"); for await (const c of fs.createReadStream(part, { highWaterMark: 4 << 20 })) { signal?.throwIfAborted(); h.update(c); }
-    if (h.digest("hex") !== sha) { fs.rmSync(part, { force: true }); fs.rmSync(segno, { force: true }); throw new Error("file danneggiato: impronta non corrispondente, riprova"); }
+    if (h.digest("hex") !== sha) { fs.rmSync(part, { force: true }); fs.rmSync(segno, { force: true }); throw new Error(tr("file danneggiato: impronta non corrispondente, riprova")); }
   }
   fs.renameSync(part, dest); fs.rmSync(segno, { force: true });
 }
 
 /** Elenco dei file GGUF di un repository Hugging Face, con dimensione e impronta. */
 export async function repoFiles(repo: string, rev = "main"): Promise<{ path: string; size: number; sha?: string }[]> {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("scrivi il repository come autore/nome");
-  const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/${rev}?recursive=true`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(r.status === 404 || r.status === 401 ? "repository non trovato" : "Hugging Face ha risposto " + r.status);
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error(tr("scrivi il repository come autore/nome"));
+  const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/${rev}?recursive=true`, { signal: AbortSignal.timeout(20000) }); const assente = r.status === 404 || r.status === 401; if (!r.ok) throw Object.assign(new Error(assente ? tr("repository non trovato") : tr`Hugging Face ha risposto ${r.status}`), { assente });
   return (await r.json() as any[]).filter(f => f.type === "file" && /\.gguf$/i.test(f.path)).map(f => ({ path: f.path, size: f.size, sha: f.lfs?.oid }));
 }
 export async function downloadModel(repo: string, files: string[], name: string, bozza?: Bozza, rev?: string): Promise<Job> {
   const id = repo + "|" + files[0], old = jobs.get(id); if (old && (old.state === "scarico" || old.state === "verifico")) return old;
   const pick = async (from: string, names: string[], to: (f: string) => string, rev = "main"): Promise<{ path: string; size: number; sha?: string; repo: string; rev: string; dest: string }[]> => {
     // Si prende la versione provata. Se l'autore l'ha tolta, quella di adesso: meglio di niente.
-    let all: Awaited<ReturnType<typeof repoFiles>>; try { all = await repoFiles(from, rev); } catch (e) { if (rev === "main" || !/non trovato/.test((e as Error).message)) throw e; return pick(from, names, to); }
-    return names.map(f => { const x = all.find(y => y.path === f); if (!x) throw new Error("file non trovato: " + f); return { ...x, repo: from, rev, dest: to(f) }; });
+    let all: Awaited<ReturnType<typeof repoFiles>>; try { all = await repoFiles(from, rev); } catch (e) { if (rev === "main" || !(e as any).assente) throw e; return pick(from, names, to); }
+    return names.map(f => { const x = all.find(y => y.path === f); if (!x) throw new Error(tr`file non trovato: ${f}`); return { ...x, repo: from, rev, dest: to(f) }; });
   };
   const list = [...await pick(repo, files, f => path.join(cartellaDi(repo), path.basename(f)), rev), ...(bozza ? await pick(bozza.repo, [bozza.file], () => bozzaAt(repo, bozza), bozza.rev) : [])];
   const total = list.reduce((s, f) => s + f.size, 0), free = fs.statfsSync(DIRS.data), have = list.reduce((s, f) => { for (const p of [f.dest, f.dest + ".part"]) if (fs.existsSync(p)) return s + fs.statSync(p).size; return s; }, 0);
-  if (free.bavail * free.bsize < total - have + 5e9) throw new Error(`spazio su disco insufficiente: servono ${((total - have) / 1e9).toFixed(0)} GB più un margine di 5`);
+  if (free.bavail * free.bsize < total - have + 5e9) throw new Error(tr`spazio su disco insufficiente: servono ${((total - have) / 1e9).toFixed(0)} GB più un margine di 5`);
   const job = { id, name, done: 0, total, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
   fs.mkdirSync(cartellaDi(repo), { recursive: true }); if (!fs.existsSync(path.join(cartellaDi(repo), ORIGINE))) fs.writeFileSync(path.join(cartellaDi(repo), ORIGINE), repo);
   const riposa = sistema.sveglio(); (async () => {
@@ -93,7 +94,7 @@ export async function downloadModel(repo: string, files: string[], name: string,
 export const PACCHETTO = path.join(import.meta.dirname, "..", "motore", "pronto");
 /** File del motore ufficiale che non ci sono più. Capita con gli antivirus: tolgono una libreria a un programma che non conoscono, e il motore non parte senza dire perché. */
 export const mancanti = (engine = DIRS.engine): string[] => { const d = path.join(engine, BUILD.v); return fs.existsSync(d) ? [sistema.server, ...sistema.pezzi].filter(f => !fs.existsSync(path.join(d, f))) : []; };
-export const GUASTO = (m: string[]) => `Al motore ${m.length === 1 ? "manca un file" : "mancano dei file"} (${m.slice(0, 3).join(", ")}${m.length > 3 ? "…" : ""}), forse ${m.length === 1 ? "tolto" : "tolti"} dall'antivirus.`;
+export const GUASTO = (m: string[]) => { const quali = m.slice(0, 3).join(", ") + (m.length > 3 ? "…" : ""); return m.length === 1 ? tr`Al motore manca un file (${quali}), forse tolto dall'antivirus.` : tr`Al motore mancano dei file (${quali}), forse tolti dall'antivirus.`; };
 export function completaMotore(da = PACCHETTO, engine = DIRS.engine): string[] {
   // Dove il motore non prende librerie da quello ufficiale (Mac) si usa da dov'è: vedi PLACES in llama.ts.
   const uff = path.join(engine, BUILD.v), fatti: string[] = []; if (da === PACCHETTO && !sistema.librerie.length) return fatti; if (!fs.existsSync(da) || !fs.existsSync(path.join(uff, sistema.server))) return fatti;
@@ -110,17 +111,17 @@ export function completaMotore(da = PACCHETTO, engine = DIRS.engine): string[] {
 }
 export async function installEngine(say: (s: string) => void = () => {}): Promise<Job> {
   const id = "motore", old = jobs.get(id), dir = path.join(DIRS.engine, BUILD.v); if (old && old.state === "scarico") return old;
-  const job = { id, name: "Motore llama.cpp " + BUILD.v, done: 0, total: sistema.motore.byte, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
+  const job = { id, get name() { return tr`Motore llama.cpp ${BUILD.v}`; }, done: 0, total: sistema.motore.byte, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
   if (fs.existsSync(path.join(dir, sistema.server)) && !mancanti().length) { completaMotore(); job.state = "fatto"; job.done = job.total; return job; }
   const tmp = path.join(DIRS.engine, "tmp-" + BUILD.v);
   try {
-    const disco = fs.statfsSync(DIRS.data); if (disco.bavail * disco.bsize < job.total * 3 + 1e9) throw new Error(`spazio su disco insufficiente: per il motore servono ${Math.ceil((job.total * 3 + 1e9) / 1e9)} GB liberi`);
-    await Promise.all(BUILD.files.map(([f, sha]) => { say("Scarico " + f); return fetchFile(`https://github.com/ggml-org/llama.cpp/releases/download/${BUILD.v}/${f}`, path.join(tmp, f), sha, n => { job.done += n; }, job.ac.signal); }));
+    const disco = fs.statfsSync(DIRS.data); if (disco.bavail * disco.bsize < job.total * 3 + 1e9) throw new Error(tr`spazio su disco insufficiente: per il motore servono ${Math.ceil((job.total * 3 + 1e9) / 1e9)} GB liberi`);
+    await Promise.all(BUILD.files.map(([f, sha]) => { say(tr`Scarico ${f}`); return fetchFile(`https://github.com/ggml-org/llama.cpp/releases/download/${BUILD.v}/${f}`, path.join(tmp, f), sha, n => { job.done += n; }, job.ac.signal); }));
     const out = path.join(tmp, "out"); fs.rmSync(out, { recursive: true, force: true }); fs.mkdirSync(out);
-    for (const [f] of BUILD.files) if (!sistema.estrai(path.join(tmp, f), out)) throw new Error("estrazione non riuscita: " + f);
+    for (const [f] of BUILD.files) if (!sistema.estrai(path.join(tmp, f), out)) throw new Error(tr`estrazione non riuscita: ${f}`);
     // Il pacchetto per Mac ha tutto dentro una cartella.
-    const inside = fs.readdirSync(out), root = inside.length === 1 && !fs.existsSync(path.join(out, sistema.server)) ? path.join(out, inside[0]) : out; if (!fs.existsSync(path.join(root, sistema.server))) throw new Error("nel pacchetto manca " + sistema.server);
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { throw new Error("un file del motore è in uso: libera la memoria dalle impostazioni e riprova"); } fs.renameSync(root, dir); fs.rmSync(tmp, { recursive: true, force: true }); completaMotore(); job.state = "fatto";
+    const inside = fs.readdirSync(out), root = inside.length === 1 && !fs.existsSync(path.join(out, sistema.server)) ? path.join(out, inside[0]) : out; if (!fs.existsSync(path.join(root, sistema.server))) throw new Error(tr`nel pacchetto manca ${sistema.server}`);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { throw new Error(tr("un file del motore è in uso: libera la memoria dalle impostazioni e riprova")); } fs.renameSync(root, dir); fs.rmSync(tmp, { recursive: true, force: true }); completaMotore(); job.state = "fatto";
   } catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = motivo(e); }
   return job;
 }

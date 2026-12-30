@@ -13,6 +13,7 @@ export interface Sistema {
   dati: string;                                     // cartella dei dati: modelli, chat, motori
   server: string;                                   // nome del programma del motore
   versione: string;                                 // versione del sistema, per il resoconto
+  lingua(): string;                                 // la lingua del sistema, come "it-IT"
   motore: { files: [string, string][]; byte: number }; // llama.cpp ufficiale: file e impronte
   librerie: string[];                               // file che il motore di Vertex prende da quello ufficiale, invece di averne una copia
   pezzi: string[];                                  // senza uno di questi file il motore ufficiale non parte, o non usa la scheda
@@ -27,8 +28,8 @@ export interface Sistema {
   programma(exe: string, args: string[]): [string, string[], boolean]; // un programma con i suoi argomenti, anche se è uno script come npx. true: gli argomenti sono già fra virgolette
   chiudi(pid: number): void;                        // ferma un processo e i suoi figli
   attivo(pid: number, exe: string): boolean;        // quel processo è ancora quel programma?
-  cartella(): Promise<string>;                      // finestra di scelta di una cartella, "" se si annulla
-  modello(): Promise<string>;                       // finestra di scelta del file di un modello, "" se si annulla
+  cartella(segno?: AbortSignal): Promise<string>;   // finestra di scelta di una cartella, "" se si annulla. Il segno la chiude
+  modello(segno?: AbortSignal): Promise<string[]>;  // lo stesso per i file di un modello: se è diviso in parti se ne possono scegliere più di uno
   appunti(testo: string): Promise<void>;            // copia negli appunti
   apri(url: string): void;                          // apre il browser
   estrai(file: string, dove: string): boolean;

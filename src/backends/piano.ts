@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { DIRS } from "../config.ts";
+import { locale, tr } from "../lingua.ts";
 import { kvMB, type Model, type Weights } from "../models.ts";
 import { cacheUnica, ctxUnica, PIENA, UNICA } from "./unica.ts";
 
@@ -17,7 +18,7 @@ type M = Pick<Model, "arch" | "ctxTrain" | "mmproj" | "moe">;
 export const FINESTRE = [131072, 98304, 65536, 49152, 32768, 16384, 8192];
 /** Quota di esperti che deve restare in memoria perché valga la pena di una finestra così grande (misurato: Inkling −17% al 16%, Qwen4 −5% al 10%). */
 const quota = (c: number) => c > 32768 ? .5 : c > 16384 ? .2 : c > 8192 ? .1 : .06;
-export const TROPPO = (serve: number, mem: number, immagini = false) => `${immagini ? "Con le immagini il" : "Il"} modello è troppo grande per questo computer: servono circa ${(serve / 1024).toLocaleString("it-IT", { maximumFractionDigits: 1 })} GB di memoria libera, ce ne sono ${(mem / 1024).toLocaleString("it-IT", { maximumFractionDigits: 1 })}. Chiudi altri programmi o scegli un modello più piccolo.`;
+export const TROPPO = (serve: number, mem: number, immagini = false) => { const [a, b] = [serve, mem].map(x => (x / 1024).toLocaleString(locale(), { maximumFractionDigits: 1 })); return immagini ? tr`Con le immagini il modello è troppo grande per questo computer: servono circa ${a} GB di memoria libera, ce ne sono ${b}. Chiudi altri programmi o scegli un modello più piccolo.` : tr`Il modello è troppo grande per questo computer: servono circa ${a} GB di memoria libera, ce ne sono ${b}. Chiudi altri programmi o scegli un modello più piccolo.`; };
 /** MB per leggere le immagini: il file che le interpreta più la sua memoria di lavoro (misurata: 130 MB con Inkling, 280 con Qwen4). */
 const vista = (m: M) => { try { return m.mmproj ? fs.statSync(m.mmproj).size / 2 ** 20 + 280 : 0; } catch { return 1100; } };
 
@@ -38,7 +39,8 @@ export async function pianifica(m: M, w: Weights, mem: number, ctx: number, visi
     const x = prove.reduce<typeof prove[0] | undefined>((a, b) => !a || b.cache >= a.cache * .85 ? b : a, undefined);
     if (x && x.cache >= minimo) return { ctx: c, ...x, intero: false };
   }
-  throw new Error(serve < Infinity ? TROPPO(serve, mem, vision) : "Il motore non riesce a stimare la memoria di questo modello.");
+  // troppo: non ci starebbe con nessun motore, quindi è inutile provarne un altro.
+  throw serve < Infinity ? Object.assign(new Error(TROPPO(serve, mem, vision)), { troppo: true }) : new Error(tr("Il motore non riesce a stimare la memoria di questo modello."));
 }
 
 const FILE = path.join(DIRS.data, "stime.json"), note = (): Record<string, Misura> => { try { return JSON.parse(fs.readFileSync(FILE, "utf8")); } catch { return {}; } };

@@ -1,30 +1,32 @@
 // Parole usate allo stesso modo nel browser e nel terminale.
-export const num = n => Math.round(n).toLocaleString("it-IT", { useGrouping: "always" });
-export const LABEL = { list: "Elenca i file", search: "Cerca", read: "Legge", edit: "Modifica", write: "Scrive", run: "Esegue", web_search: "Cerca sul web", web_read: "Legge la pagina", explore: "Esplora", recall: "Riprende dalla memoria", delegate: "Affida a un aiutante", mcp_find: "Cerca fra gli strumenti esterni", mcp_call: "Usa" };
-export const nomeStrumento = n => LABEL[n] || n;
-export const argText = (n, a = {}) => n === "mcp_call" ? `${a.name || ""} ${testoArgomenti(a.arguments)}`.trim() : String(a.path ?? a.command ?? a.query ?? a.url ?? a.regex ?? a.pattern ?? a.question ?? a.task ?? a.names ?? (a.id ? "n. " + a.id : LABEL[n] ? "" : testoArgomenti(a))).replace(/\s+/g, " ").slice(0, 300);
+import { decFisso, dopo, locale, tr } from "./lingua.js";
+export const num = n => Math.round(n).toLocaleString(locale(), { useGrouping: "always" });
+const LABEL = { list: dopo("Elenca i file"), search: dopo("Cerca"), read: dopo("Legge"), edit: dopo("Modifica"), write: dopo("Scrive"), run: dopo("Esegue"), web_search: dopo("Cerca sul web"), web_read: dopo("Legge la pagina"), explore: dopo("Esplora"), recall: dopo("Riprende dalla memoria"), delegate: dopo("Affida a un aiutante"), mcp_find: dopo("Cerca fra gli strumenti esterni"), mcp_call: dopo("Usa") };
+export const nomeStrumento = n => LABEL[n] ? tr(LABEL[n]) : n;
+export const argText = (n, a = {}) => n === "mcp_call" ? `${a.name || ""} ${testoArgomenti(a.arguments)}`.trim() : String(a.path ?? a.command ?? a.query ?? a.url ?? a.regex ?? a.pattern ?? a.question ?? a.task ?? a.names ?? (a.id ? tr`n. ${a.id}` : LABEL[n] ? "" : testoArgomenti(a))).replace(/\s+/g, " ").slice(0, 300);
 const testoArgomenti = a => { try { const o = typeof a === "string" ? JSON.parse(a) : a || {}; return Object.values(o).map(v => typeof v === "string" ? v : JSON.stringify(v)).join(", ").slice(0, 200); } catch { return String(a).slice(0, 200); } };
-export const docText = d => d.mode === "intero" ? d.name : d.mode === "appunti" ? `${d.name}: letto per intero` : `${d.name}: ${d.ids?.length ?? 0} brani su ${d.total}`;
+export const docText = d => d.mode === "intero" ? d.name : d.mode === "appunti" ? tr`${d.name}: letto per intero` : tr`${d.name}: ${d.ids?.length ?? 0} brani su ${d.total}`;
+// Queste tabelle contengono testi italiani segnati con dopo(): chi le mostra li passa da tr().
 /** Le parti del contesto, dall'alto verso il basso come le legge il modello. */
-export const PARTI = [["system", "Istruzioni"], ["tools", "Strumenti"], ["summary", "Riassunto"], ["docs", "Documenti"], ["history", "Conversazione"]];
+export const PARTI = [["system", dopo("Istruzioni")], ["tools", dopo("Strumenti")], ["summary", dopo("Riassunto")], ["docs", dopo("Documenti")], ["history", dopo("Conversazione")]];
 export const CONFERME = [
-  { v: 0, nome: "Chiede conferma", corto: "chiede conferma", nota: "prima di modificare file ed eseguire comandi" },
-  { v: 1, nome: "File senza chiedere", corto: "file senza chiedere", nota: "modifica i file da solo, chiede per i comandi" },
-  { v: 3, nome: "Piano", corto: "piano", nota: "legge e propone, non modifica nulla" },
-  { v: 2, nome: "Senza conferme", corto: "senza conferme", nota: "esegue anche i comandi: usalo solo in cartelle di prova" },
+  { v: 0, nome: dopo("Chiede conferma"), corto: dopo("chiede conferma"), nota: dopo("prima di modificare file ed eseguire comandi") },
+  { v: 1, nome: dopo("File senza chiedere"), corto: dopo("file senza chiedere"), nota: dopo("modifica i file da solo, chiede per i comandi") },
+  { v: 3, nome: dopo("Piano"), corto: dopo("piano"), nota: dopo("legge e propone, non modifica nulla") },
+  { v: 2, nome: dopo("Senza conferme"), corto: dopo("senza conferme"), nota: dopo("esegue anche i comandi: usalo solo in cartelle di prova") },
 ];
-export const RAGIONAMENTO = [["minimo", "Minimo", "risponde subito"], ["normale", "Normale", "ragiona se serve"], ["alto", "Alto", "ragiona a lungo, più lento"]];
-export const spazio = e => (({ riassunto: "Ho riassunto i messaggi più vecchi", appunti: "Ho trasformato in appunti i passaggi già fatti" })[e.did] || "Ho tolto dal contesto i testi già usati") + `: da ${num(e.before)} a ${num(e.after)} token`;
+export const RAGIONAMENTO = [["minimo", dopo("Minimo"), dopo("risponde subito")], ["normale", dopo("Normale"), dopo("ragiona se serve")], ["alto", dopo("Alto"), dopo("ragiona a lungo, più lento")]];
+export const spazio = e => e.did === "riassunto" ? tr`Ho riassunto i messaggi più vecchi: da ${num(e.before)} a ${num(e.after)} token` : e.did === "appunti" ? tr`Ho trasformato in appunti i passaggi già fatti: da ${num(e.before)} a ${num(e.after)} token` : tr`Ho tolto dal contesto i testi già usati: da ${num(e.before)} a ${num(e.after)} token`;
 /** Quando è successo, detto come lo direbbe una persona. */
 export function quando(t, ora = Date.now()) {
-  const g = d => new Date(d).setHours(0, 0, 0, 0), n = Math.round((g(ora) - g(t)) / 864e5), h = new Date(t).toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
-  return n <= 0 ? "oggi, " + h : n === 1 ? "ieri, " + h : n < 7 ? new Date(t).toLocaleDateString("it-IT", { weekday: "long" }) : new Date(t).toLocaleDateString("it-IT", { day: "numeric", month: "long", ...(new Date(t).getFullYear() !== new Date(ora).getFullYear() ? { year: "numeric" } : {}) });
+  const g = d => new Date(d).setHours(0, 0, 0, 0), n = Math.round((g(ora) - g(t)) / 864e5), h = new Date(t).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+  return n <= 0 ? tr`oggi, ${h}` : n === 1 ? tr`ieri, ${h}` : n < 7 ? new Date(t).toLocaleDateString(locale(), { weekday: "long" }) : new Date(t).toLocaleDateString(locale(), { day: "numeric", month: "long", ...(new Date(t).getFullYear() !== new Date(ora).getFullYear() ? { year: "numeric" } : {}) });
 }
-export const gruppo = (t, ora = Date.now()) => { const g = d => new Date(d).setHours(0, 0, 0, 0), n = Math.round((g(ora) - g(t)) / 864e5); return n <= 0 ? "Oggi" : n === 1 ? "Ieri" : n < 7 ? "Ultimi 7 giorni" : n < 31 ? "Ultimo mese" : "Prima"; };
+export const gruppo = (t, ora = Date.now()) => { const g = d => new Date(d).setHours(0, 0, 0, 0), n = Math.round((g(ora) - g(t)) / 864e5); return n <= 0 ? tr("Oggi") : n === 1 ? tr("Ieri") : n < 7 ? tr("Ultimi 7 giorni") : n < 31 ? tr("Ultimo mese") : tr("Prima"); };
 /** Esito di uno strumento in poche parole. */
 export function esitoBreve(n, x = "", err) {
-  if (err) return x.replace(/^Errore: /, "").split("\n")[0].slice(0, 200); const r = x.trim() ? x.trim().split("\n").length : 0;
-  if (n === "read" || n === "web_read" || n === "recall") return `${num(r)} ${r === 1 ? "riga" : "righe"}`; if (n === "list") return `${num(r)} ${r === 1 ? "voce" : "voci"}`; if (n === "search" || n === "web_search") return /^(nessun|\(nessun)/i.test(x.trim()) ? "nessun risultato" : `${num(r)} ${r === 1 ? "risultato" : "risultati"}`; if (n === "explore" || n === "delegate") return "concluso"; if (n === "run") return "riuscito"; return "";
+  if (err) return x.replace(/^(Errore|Error): /, "").split("\n")[0].slice(0, 200); const r = x.trim() ? x.trim().split("\n").length : 0;
+  if (n === "read" || n === "web_read" || n === "recall") return r === 1 ? tr("1 riga") : tr`${num(r)} righe`; if (n === "list") return r === 1 ? tr("1 voce") : tr`${num(r)} voci`; if (n === "search" || n === "web_search") return /^\(?(nessun|no result)/i.test(x.trim()) ? tr("nessun risultato") : r === 1 ? tr("1 risultato") : tr`${num(r)} risultati`; if (n === "explore" || n === "delegate") return tr("concluso"); if (n === "run") return tr("riuscito"); return "";
 }
 /** I file nominati con @ in un messaggio. Se il nome ha degli spazi va fra virgolette: @"verbale di marzo.docx". */
 export const nominati = t => [...t.matchAll(/(?:^|\s)@(?:"([^"\n]+)"|([^\s@"]+))/g)].map(m => m[1] || m[2].replace(/[.,;:!?)]+$/, "")).filter(Boolean);
@@ -40,6 +42,6 @@ export function visionePer(f, tutti) {
 export const accompagna = f => /mmproj|imatrix|^mtp-|dflash|dspark/i.test(f.split("/").pop());
 export const nomeCartella = p => p ? p.split(/[\\/]/).filter(Boolean).pop() || p : "";
 /** Tempo in parole brevi. */
-export const durata = ms => ms < 9950 ? (ms / 1000).toFixed(1).replace(".", ",") + " s" : ms < 6e4 ? Math.round(ms / 1000) + " s" : `${Math.floor(ms / 6e4)} min ${Math.round(ms % 6e4 / 1000)} s`;
+export const durata = ms => ms < 9950 ? decFisso(ms / 1000) + " s" : ms < 6e4 ? Math.round(ms / 1000) + " s" : `${Math.floor(ms / 6e4)} min ${Math.round(ms % 6e4 / 1000)} s`;
 /** Un modello cercato per nome, anche scritto a metà: "inkling", "qwen4 35b". */
 export function trovaModello(l, q) { const n = s => s.toLowerCase().replace(/[^a-z0-9]/g, ""), k = n(q); return l.find(m => m.id === q) || (k ? l.find(m => n(m.id).startsWith(k) || n(m.name).startsWith(k)) || l.find(m => n(m.id).includes(k) || n(m.name).includes(k)) : undefined); }

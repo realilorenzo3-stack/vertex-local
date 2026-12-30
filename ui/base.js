@@ -1,4 +1,5 @@
 // Attrezzi comuni a tutta l'interfaccia.
+import { tr } from "/lingua.js";
 export const $ = s => document.getElementById(s);
 /** el("div.classe", { proprietà }, figli…) */
 export function el(tag, p, ...figli) {
@@ -16,12 +17,12 @@ export const S = { stato: null, chat: [], cur: null, uso: null, allegati: [], oc
 /** Le scelte valide adesso: della chat aperta, o di quella che sta per nascere. */
 export const conf = () => S.cur ? { ...S.cur.chat, mcp: elenco(S.cur.chat.mcp) } : S.bozza;
 export const elenco = x => { try { const l = JSON.parse(x || "[]"); return Array.isArray(l) ? l : []; } catch { return []; } };
-export async function api(metodo, percorso, corpo, grezzo) {
-  const r = await fetch("/api/" + percorso, { method: metodo, headers: { "x-vertex": "1", ...(corpo && !grezzo ? { "content-type": "application/json" } : {}) }, body: grezzo ? corpo : corpo ? JSON.stringify(corpo) : undefined }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || "Errore " + r.status); return j;
+export async function api(metodo, percorso, corpo, grezzo, segno) {
+  const r = await fetch("/api/" + percorso, { method: metodo, headers: { "x-vertex": "1", ...(corpo && !grezzo ? { "content-type": "application/json" } : {}) }, body: grezzo ? corpo : corpo ? JSON.stringify(corpo) : undefined, signal: segno }), j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || tr`Errore ${r.status}`); return j;
 }
 let ta; export function avviso(t, azione) { const a = $("avviso"); a.replaceChildren(el("span", t), ...(azione ? [el("button", { onclick: () => { a.classList.remove("on"); azione.f(); } }, azione.nome)] : [])); a.classList.add("on"); clearTimeout(ta); ta = setTimeout(() => a.classList.remove("on"), azione ? 9000 : 5000); }
-export const prova = f => async (...a) => { try { return await f(...a); } catch (e) { avviso(e.message === "Failed to fetch" ? "Il programma non risponde: la sua finestra è ancora aperta?" : e.message); } };
-export const copia = async (t, b) => { await navigator.clipboard.writeText(t); if (!b) return avviso("Copiato"); const o = [...b.childNodes]; b.replaceChildren(icona("ok"), "Copiato"); setTimeout(() => b.replaceChildren(...o), 1300); };
+export const prova = f => async (...a) => { try { return await f(...a); } catch (e) { avviso(e.message === "Failed to fetch" ? tr("Il programma non risponde: la sua finestra è ancora aperta?") : e.message); } };
+export const copia = async (t, b) => { await navigator.clipboard.writeText(t); if (!b) return avviso(tr("Copiato")); const o = [...b.childNodes]; b.replaceChildren(icona("ok"), tr("Copiato")); setTimeout(() => b.replaceChildren(...o), 1300); };
 const ascolti = {}; export const quando = (e, f) => (ascolti[e] ||= []).push(f), annuncia = (e, x) => { for (const f of ascolti[e] || []) f(x); };
 
 /** Finestra di dialogo che si chiude con Esc o cliccando fuori. Restituisce ciò che si è scelto. */
@@ -31,14 +32,23 @@ export function dialogo(titolo, corpo, bottoni = [], o = {}) {
     d.onclick = e => { if (e.target === d) d.close(""); }; d.onclose = () => { const v = bottoni.find(b => String(b.v) === d.returnValue && d.returnValue !== "")?.v; d.remove(); ok(v ?? (d.returnValue || undefined)); }; d.showModal(); (d.querySelector("[autofocus]") || d.querySelector("input,textarea,.primo,.rosso"))?.focus();
   });
 }
-export const sicuro = (titolo, testo, nome) => dialogo(titolo, el("p", testo), [{ nome: "Annulla", v: "" }, { nome, v: "si", rosso: true }]).then(x => x === "si");
+export const sicuro = (titolo, testo, nome) => dialogo(titolo, el("p", testo), [{ nome: tr("Annulla"), v: "" }, { nome, v: "si", rosso: true }]).then(x => x === "si");
+/** La pagina aspetta una finestra di scelta del sistema, che può restare nascosta sotto: da qui la si riporta davanti o ci si rinuncia. Restituisce la risposta, oppure {} se si annulla. */
+export function finestra(titolo, percorso) {
+  return new Promise((ok, no) => {
+    let ora; const chiedi = () => { ora?.abort(); const mia = ora = new AbortController(), se = f => x => { if (ora === mia) { f(x); d.close(); } }; api("POST", percorso, null, false, mia.signal).then(se(ok), se(no)); };
+    const davanti = el("button.primo", { type: "button", onclick: chiedi }, tr("Riportala davanti")), d = el("dialog", { "aria-label": titolo }, el("h2", titolo), el("p", tr("Scegli nella finestra che si è aperta. Se non la vedi, è rimasta sotto: premi “Riportala davanti”.")), el("div.fila", el("span.spazio"), el("button", { type: "button", onclick: () => d.close() }, tr("Annulla")), davanti));
+    const via = () => { ora.abort(); d.close(); }; addEventListener("pagehide", via); // il browser può tenere viva la pagina che si lascia, e con lei la richiesta
+    d.onclose = () => { const mia = ora; ora = null; mia.abort(); removeEventListener("pagehide", via); d.remove(); ok({}); }; document.body.append(d); d.showModal(); davanti.focus(); chiedi();
+  });
+}
 
 /** Menu a comparsa vicino a un pulsante: filtro, frecce, Invio. voci: { nome, nota, destra, icona, scelto, gruppo, f, interruttore } */
 let aperto; export const chiudiMenu = () => { aperto?.(); };
 export function menu(ancora, voci, o = {}) {
   if (aperto) { const era = aperto.ancora; aperto(); if (era === ancora) return; } const m = el("div.menu", { role: "listbox" }), l = el("div.voci"); let i = Math.max(0, voci.findIndex(v => v.scelto)), vive = voci;
-  const cerca = (o.cerca ?? voci.length > 8) ? el("input", { type: "search", placeholder: o.cercaTesto || "Cerca", "aria-label": "Cerca" }) : null, scegli = v => { if (!v || v.fermo) return; if (v.interruttore) { v.scelto = !v.scelto; v.f?.(v); disegna(); (cerca || m).focus({ preventScroll: true }); return; } chiudi(); v.f?.(v); };
-  function disegna() { const q = cerca?.value.toLowerCase().trim().split(/\s+/) || []; vive = voci.filter(v => q.every(x => `${v.nome} ${v.nota || ""} ${v.destra || ""}`.toLowerCase().includes(x))); i = Math.min(i, Math.max(0, vive.length - 1)); let g; l.replaceChildren(...vive.flatMap((v, k) => { const r = el("button.voce" + (k === i ? ".su" : "") + (v.scelto ? ".scelto" : ""), { type: "button", role: "option", "aria-selected": !!v.scelto, disabled: v.fermo, onclick: () => { i = k; scegli(v); }, onpointermove: () => { if (i !== k) { i = k; evidenzia(); } } }, v.icona ? icona(v.icona) : null, el("span.t", el("b", v.nome), v.nota ? el("small", v.nota) : null), v.destra ? el("span.d", v.destra) : null, v.interruttore ? el("span.leva" + (v.scelto ? ".on" : "")) : v.scelto ? icona("ok") : null), t = v.gruppo && v.gruppo !== g ? [el("div.gruppo", v.gruppo)] : []; g = v.gruppo; return [...t, r]; })); if (!vive.length) l.append(el("p.nota", o.vuoto || "Nessun risultato")); }
+  const cerca = (o.cerca ?? voci.length > 8) ? el("input", { type: "search", placeholder: o.cercaTesto || tr("Cerca"), "aria-label": tr("Cerca") }) : null, scegli = v => { if (!v || v.fermo) return; if (v.interruttore) { v.scelto = !v.scelto; v.f?.(v); disegna(); (cerca || m).focus({ preventScroll: true }); return; } chiudi(); v.f?.(v); };
+  function disegna() { const q = cerca?.value.toLowerCase().trim().split(/\s+/) || []; vive = voci.filter(v => q.every(x => `${v.nome} ${v.nota || ""} ${v.destra || ""}`.toLowerCase().includes(x))); i = Math.min(i, Math.max(0, vive.length - 1)); let g; l.replaceChildren(...vive.flatMap((v, k) => { const r = el("button.voce" + (k === i ? ".su" : "") + (v.scelto ? ".scelto" : ""), { type: "button", role: "option", "aria-selected": !!v.scelto, disabled: v.fermo, onclick: () => { i = k; scegli(v); }, onpointermove: () => { if (i !== k) { i = k; evidenzia(); } } }, v.icona ? icona(v.icona) : null, el("span.t", el("b", v.nome), v.nota ? el("small", v.nota) : null), v.destra ? el("span.d", v.destra) : null, v.interruttore ? el("span.leva" + (v.scelto ? ".on" : "")) : v.scelto ? icona("ok") : null), t = v.gruppo && v.gruppo !== g ? [el("div.gruppo", v.gruppo)] : []; g = v.gruppo; return [...t, r]; })); if (!vive.length) l.append(el("p.nota", o.vuoto || tr("Nessun risultato"))); }
   const evidenzia = () => { [...l.querySelectorAll(".voce")].forEach((b, k) => b.classList.toggle("su", k === i)); l.querySelectorAll(".voce")[i]?.scrollIntoView({ block: "nearest" }); };
   const tasti = e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); chiudi(); ancora.focus?.(); } else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); i = (i + (e.key === "ArrowDown" ? 1 : -1) + vive.length) % Math.max(1, vive.length); evidenzia(); } else if (e.key === "Enter") { e.preventDefault(); scegli(vive[i]); } }, fuori = e => { if (!m.contains(e.target) && !ancora.contains(e.target)) chiudi(); };
   function chiudi() { if (!aperto) return; aperto = undefined; document.removeEventListener("pointerdown", fuori, true); m.remove(); ancora.setAttribute?.("aria-expanded", "false"); o.chiuso?.(voci); setTimeout(() => { if (document.activeElement === document.body && !document.querySelector("dialog[open]") && $("text").offsetParent) $("text").focus(); }, 60); }

@@ -2,12 +2,13 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { DIRS } from "../config.ts";
+import { tr } from "../lingua.ts";
 import { strataControl } from "../models.ts";
 import { client, type Backend, type Open } from "./types.ts";
 import { freePort, launch } from "./process.ts";
 
 export async function openStrata(o: Open): Promise<Backend> {
-  const c = strataControl(); if (!c) throw new Error("Strata non è installato");
+  const c = strataControl(); if (!c) throw new Error(tr("Strata non è installato"));
   const port = await freePort(), key = crypto.randomBytes(24).toString("hex"), url = "http://127.0.0.1:" + port, http = client(url, key);
   const proc = await launch({ exe: path.join(c, "python", "python.exe"), cwd: c, url, onExit: o.onExit, signal: o.signal, env: { ...process.env, STRATA_API_KEY: key }, ready: j => j.loaded !== false,
     args: [path.join(c, "serve", "server.py"), "--engine", "strata", "--config", o.model.path, "--host", "127.0.0.1", "--port", String(port), "--slot-save-path", DIRS.kv] });

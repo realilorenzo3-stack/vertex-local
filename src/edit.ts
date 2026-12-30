@@ -3,6 +3,8 @@ import { execFile } from "node:child_process";
 import { stripTypeScriptTypes } from "node:module";
 import path from "node:path";
 import { sistema } from "./sistema/index.ts";
+import { DECL } from "./docs.ts";
+import { pm } from "./lingua.ts";
 
 const plain = (s: string) => s.replace(/^\uFEFF/, "").normalize("NFKC").replace(/[\u2018\u2019\u201A\u2032]/g, "'").replace(/[\u201C\u201D\u201E\u2033]/g, '"').replace(/[\u2010-\u2015\u2212]/g, "-").replace(/\s+$/, "");
 const indent = (s: string) => /^[ \t]*/.exec(s)![0];
@@ -24,16 +26,29 @@ function rientra(want: string[], have: string[], put: string[], tab: boolean): s
 export function comeIlFile(t: string, neu: string): string { const l = neu.split("\n"); if (!conTab(t.split("\n")) || !l.some(x => /^ {2}/.test(x)) || l.some(x => /^\t/.test(x))) return neu; const p = Math.max(2, Math.min(8, passo(["", "x", ...l]))); return l.map(x => { const n = indent(x).length, k = Math.floor(n / p); return (n - k * p === 1 ? "\t".repeat(k) + " " : "\t".repeat(Math.round(n / p))) + x.slice(n); }).join("\n"); }
 
 export interface Edited { text: string; line: number; how: "" | "spazi" | "rientro" | "presente" }
-export function applyEdit(t: string, old: string, neu: string): Edited {
-  if (!old.trim()) throw new Error('"old" è vuoto: indica il testo da sostituire, oppure usa write');
-  if (old === neu) throw new Error('"old" e "new" sono uguali: nessuna modifica da fare');
+/** Più punti uguali: si cerca un nome della richiesta che nel file compare poco, e si danno le righe che rendono unico il punto più vicino.
+ *  Con il solo "aggiungi le righe vicine" i modelli piccoli ripetono la stessa chiamata: Gemma 12B anche 54 volte. */
+function ambiguo(lines: string[], at: number[], n: number, chiesto: string): Error {
+  const base = pm`testo trovato ${at.length} volte (righe ${at.slice(0, 8).map(i => i + 1).join(", ")}): aggiungi a "old" le righe vicine per renderlo unico`, w = lines.map(l => plain(l).trim()); let qui = -1, nome = "", dist = 41;
+  for (const x of new Set((chiesto.match(/[\p{L}_$][\p{L}\p{N}_$]{2,}/gu) || []).slice(0, 60))) {
+    const parola = new RegExp(`(?<![\\p{L}\\p{N}_$])${x.replace(/\$/g, "\\$")}(?![\\p{L}\\p{N}_$])`, "u"), codice = /[\d_$]|\p{Ll}\p{Lu}/u.test(x), dove = lines.flatMap((l, i) => l.includes(x) && parola.test(l) && (codice || DECL.test(l)) ? [i] : []); if (dove.length > 3) continue;
+    for (const d of dove) for (const a of at) { const k = a >= d ? a - d : d - a + 10; if (k < dist) { dist = k; qui = a; nome = x; } } // il nome di solito sta sopra
+  }
+  if (qui >= 0) for (let su = 1; su <= 12 && qui - su >= 0; su++) { const a = qui - su; if (!w[a]) continue; const b = w.slice(a, qui + n); let volte = 0; for (let i = 0; i + b.length <= w.length; i++) if (b.every((x, k) => x === w[i + k])) volte++;
+    if (volte === 1) return new Error(pm`${base}. Se intendi la riga ${qui + 1}, vicina a "${nome}", copia in "old" queste righe, e in "new" le stesse con la modifica:\n${lines.slice(a, qui + n).map(l => l.replace(/\r$/, "")).join("\n")}`); }
+  return new Error(base);
+}
+/** chiesto: la richiesta dell'utente. Serve solo a indicare il punto giusto quando il testo compare più volte. */
+export function applyEdit(t: string, old: string, neu: string, chiesto = ""): Edited {
+  if (!old.trim()) throw new Error(pm('"old" è vuoto: indica il testo da sostituire, oppure usa write'));
+  if (old === neu) throw new Error(pm('"old" e "new" sono uguali: nessuna modifica da fare'));
   const lineAt = (i: number) => t.slice(0, i).split("\n").length;
   // 1. Testo identico, a parte il tipo di a capo.
   const eol = t.includes("\r\n") ? "\r\n" : "\n", fix = (s: string) => s.replace(/\r?\n/g, eol);
   for (const o of new Set([old, fix(old)])) {
     const at: number[] = []; for (let i = t.indexOf(o); i >= 0; i = t.indexOf(o, i + o.length)) at.push(i);
     if (at.length === 1) return { text: t.slice(0, at[0]) + (o === old && eol === "\n" ? comeIlFile(t, neu) : fix(comeIlFile(t, neu))) + t.slice(at[0] + o.length), line: lineAt(at[0]), how: "" };
-    if (at.length > 1) throw new Error(`testo trovato ${at.length} volte (righe ${at.slice(0, 8).map(lineAt).join(", ")}): aggiungi a "old" le righe vicine per renderlo unico`);
+    if (at.length > 1) throw ambiguo(t.split("\n"), at.map(i => lineAt(i) - 1), o.replace(/\n$/, "").split("\n").length, chiesto);
   }
   // 2-3. Righe uguali a meno di spazi finali e virgolette tipografiche, poi a meno del rientro.
   const lines = t.split("\n"); let want = old.replace(/\r/g, "").replace(/^\n+|\n+$/g, "").split("\n"), put = neu.replace(/\r/g, "").replace(/^\n+|\n+$/g, "").split("\n");
@@ -42,7 +57,7 @@ export function applyEdit(t: string, old: string, neu: string): Edited {
   for (const how of ["spazi", "rientro"] as const) {
     const n = how === "spazi" ? plain : (s: string) => plain(s).trim(), w = want.map(n), f = lines.map(n), at: number[] = [];
     for (let i = 0; i + w.length <= f.length; i++) if (w.every((x, k) => x === f[i + k])) at.push(i);
-    if (at.length > 1) throw new Error(`testo trovato ${at.length} volte (righe ${at.slice(0, 8).map(i => i + 1).join(", ")}): aggiungi a "old" le righe vicine per renderlo unico`);
+    if (at.length > 1) throw ambiguo(lines, at, want.length, chiesto);
     if (at.length !== 1) continue;
     let out = put;
     if (how === "rientro") {
@@ -57,7 +72,7 @@ export function applyEdit(t: string, old: string, neu: string): Edited {
   let best = 0, at = 0; for (let i = 0; i < lines.length; i++) { const s = simile(i); if (s > best) { best = s; at = i; } }
   // Modifica già fatta: capita quando il modello ripete una chiamata. Vale solo se "old" non somiglia di più a un altro punto: lì "new" c'è per caso, e la modifica manca.
   const qui = Math.max(t.indexOf(neu), t.indexOf(fix(neu))); if (neu.trim().length >= 12 && qui >= 0) { const l = lineAt(qui); if (best < 0.45 || (at >= l - 1 && at < l - 1 + put.length) || simile(l - 1) >= best - 0.1) return { text: t, line: l, how: "presente" }; }
-  throw new Error(best < 0.45 ? "testo non trovato nel file: leggilo e copia le righe esatte" : `testo non trovato. Il punto più simile è questo, copia da qui le righe esatte in "old":\n${numbered(lines, Math.max(0, at - 1), Math.min(lines.length, at + Math.min(want.length, 14) + 1))}`);
+  throw new Error(best < 0.45 ? pm("testo non trovato nel file: leggilo e copia le righe esatte") : pm`testo non trovato. Il punto più simile è questo, copia da qui le righe esatte in "old":\n${numbered(lines, Math.max(0, at - 1), Math.min(lines.length, at + Math.min(want.length, 14) + 1))}`);
 }
 
 /** Righe aggiunte e tolte, contando solo la parte cambiata. */
@@ -90,15 +105,15 @@ export async function syntax(file: string, text: string): Promise<string> {
   if (ext === ".json") { if (/^(ts|js)config|\.vscode/i.test(path.basename(file)) || /^\s*\/[/*]/m.test(text)) return ""; try { JSON.parse(text.replace(/^\uFEFF/, "")); return ""; } catch (e) { return (e as Error).message; } }
   if (ext === ".ts" || ext === ".mts") {
     // Solo la sintassi: enum e simili sono validi, anche se Node non li esegue.
-    try { stripTypeScriptTypes(text); return ""; } catch (e: any) { if (e.code !== "ERR_INVALID_TYPESCRIPT_SYNTAX") return ""; const [at, line] = String(e.stack).split("\n"), n = /^:(\d+)$/.exec(at)?.[1]; return (n ? `riga ${n}: ` : "") + String(e.message).slice(0, 200) + (n && line ? "\n" + line.slice(0, 200) : ""); }
+    try { stripTypeScriptTypes(text); return ""; } catch (e: any) { if (e.code !== "ERR_INVALID_TYPESCRIPT_SYNTAX") return ""; const [at, line] = String(e.stack).split("\n"), n = /^:(\d+)$/.exec(at)?.[1]; return (n ? pm`riga ${n}: ` : "") + String(e.message).slice(0, 200) + (n && line ? "\n" + line.slice(0, 200) : ""); }
   }
   if ([".js", ".mjs", ".cjs"].includes(ext)) {
     const r = await call(process.execPath, ["--check", file], cwd); if (!r?.code || !/SyntaxError/.test(r.err) || /outside a module|import statement/.test(r.err)) return "";
     const l = r.err.replace(/\r/g, "").split("\n").filter(x => x.trim()), n = /:(\d+)$/.exec(l[0])?.[1];
-    return (n ? `riga ${n}: ` : "") + (l.find(x => /SyntaxError/.test(x)) || l[0]).replace(/^SyntaxError( \[\w+\])?: /, "").trim().slice(0, 200) + (n && l[1] ? "\n" + l[1].slice(0, 200) : "");
+    return (n ? pm`riga ${n}: ` : "") + (l.find(x => /SyntaxError/.test(x)) || l[0]).replace(/^SyntaxError( \[\w+\])?: /, "").trim().slice(0, 200) + (n && l[1] ? "\n" + l[1].slice(0, 200) : "");
   }
   if (ext === ".py") {
-    const code = "import ast,sys\ntry:\n ast.parse(open(sys.argv[1],encoding='utf-8-sig').read())\nexcept SyntaxError as e:\n sys.stderr.write('riga %s: %s\\n%s' % (e.lineno, e.msg, (e.text or '').rstrip())); sys.exit(3)";
+    const code = "import ast,sys\ntry:\n ast.parse(open(sys.argv[1],encoding='utf-8-sig').read())\nexcept SyntaxError as e:\n sys.stderr.write('" + pm("riga") + " %s: %s\\n%s' % (e.lineno, e.msg, (e.text or '').rstrip())); sys.exit(3)";
     const r = await call(sistema.python, ["-I", "-c", code, file], cwd); return r?.code === 3 ? r.err.trim().slice(0, 400) : "";
   }
   return "";

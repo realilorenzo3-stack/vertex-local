@@ -13,6 +13,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { DIRS, loadSettings, type Mcp } from "./config.ts";
 import { sistema } from "./sistema/index.ts";
 import { NOME } from "./nome.ts";
+import { pm, tr } from "./lingua.ts";
 
 export interface McpTool { name: string; description: string; inputSchema: any }
 export interface McpState { name: string; state: "spento" | "avvio" | "pronto" | "errore"; error?: string; tools: McpTool[]; at: number }
@@ -65,14 +66,14 @@ export function cerca(q: string, names: string[]): string {
   const tutti = names.flatMap(n => accesi(n).map(t => intero(n, t).function)), voluti = q.split(/[\s,;]+/).map(norm).filter(Boolean);
   const punti = (f: any) => voluti.reduce((s, w) => s + (norm(f.name) === w ? 100 : norm(f.name).endsWith(w) ? 20 : norm(f.name).includes(w) ? 5 : w.length > 3 && norm(f.description).includes(w) ? 1 : 0), 0);
   const l = tutti.map(f => ({ f, p: punti(f) })).filter(x => x.p > 0).sort((a, b) => b.p - a.p), esatti = l.filter(x => x.p >= 100), scelti = (esatti.length ? esatti : l).slice(0, 6);
-  return scelti.length ? scelti.map(({ f }) => `${f.name}: ${f.description}\n${JSON.stringify(f.parameters)}`).join("\n\n") + "\n\nUsali con mcp_call." : `nessuno strumento per "${q}". Ci sono: ${tutti.map(f => f.name).join(", ")}`;
+  return scelti.length ? scelti.map(({ f }) => `${f.name}: ${f.description}\n${JSON.stringify(f.parameters)}`).join("\n\n") + "\n\n" + pm("Usali con mcp_call.") : pm`nessuno strumento per "${q}". Ci sono: ${tutti.map(f => f.name).join(", ")}`;
 }
 /** Che cosa farebbe davvero questa chiamata: serve per chiedere conferma. undefined se non riguarda MCP. */
 export function mcpCall(name: string, args: any, names: string[]): { server: string; tool: string; args: any } | undefined {
   if (!names.length || (INTERNI.has(name) && name !== "mcp_call")) return undefined; let a = args, n = name;
-  if (name === "mcp_call") { n = String(args?.name || ""); a = args?.arguments ?? {}; if (typeof a === "string") try { a = JSON.parse(a || "{}"); } catch { throw new Error('"arguments" deve essere un oggetto JSON'); } }
-  const t = trova(n, names); if (!t) { if (name === "mcp_call") throw new Error(`strumento sconosciuto: ${n || "(senza nome)"}. Cercalo con mcp_find`); return undefined; }
-  const manca = (t.tool.inputSchema?.required || []).filter((k: string) => a?.[k] === undefined); if (manca.length) throw new Error(`mancano i parametri: ${manca.join(", ")}. Istruzioni:\n${cerca(intero(t.server, t.tool).function.name, names)}`);
+  if (name === "mcp_call") { n = String(args?.name || ""); a = args?.arguments ?? {}; if (typeof a === "string") try { a = JSON.parse(a || "{}"); } catch { throw new Error(pm('"arguments" deve essere un oggetto JSON')); } }
+  const t = trova(n, names); if (!t) { if (name === "mcp_call") throw new Error(pm`strumento sconosciuto: ${n || pm("(senza nome)")}. Cercalo con mcp_find`); return undefined; }
+  const manca = (t.tool.inputSchema?.required || []).filter((k: string) => a?.[k] === undefined); if (manca.length) throw new Error(pm`mancano i parametri: ${manca.join(", ")}. Istruzioni:\n${cerca(intero(t.server, t.tool).function.name, names)}`);
   return { server: t.server, tool: t.tool.name, args: a ?? {} };
 }
 
@@ -88,7 +89,7 @@ function processo(m: Mcp, cwd: string): Filo {
   const [exe, args, pronti] = sistema.programma(m.command!, m.args || []), p: ChildProcess = spawn(exe, args, { cwd, env: ambiente(m.env), windowsHide: true, detached: sistema.gruppo, stdio: ["pipe", "pipe", "pipe"], windowsVerbatimArguments: pronti });
   let id = 0, buf = "", err = "", morto = ""; const attese = new Map<number, { ok: (x: any) => void; no: (e: Error) => void }>(), scrivi = (x: any) => { if (p.stdin!.writable) p.stdin!.write(JSON.stringify(x) + "\n"); };
   const fine = (m: string) => { morto ||= m; for (const a of attese.values()) a.no(new Rotto(morto)); attese.clear(); };
-  p.on("error", e => fine((e as any).code === "ENOENT" ? `programma non trovato: ${m.command}` : e.message)); p.on("exit", c => fine(`il server si è chiuso${c ? ` (codice ${c})` : ""}${err.trim() ? ": " + err.trim().split(/\r?\n/).slice(-3).join(" ").slice(-300) : ""}`));
+  p.on("error", e => fine((e as any).code === "ENOENT" ? pm`programma non trovato: ${m.command}` : e.message)); p.on("exit", c => fine(pm`il server si è chiuso${c ? pm` (codice ${c})` : ""}${err.trim() ? ": " + err.trim().split(/\r?\n/).slice(-3).join(" ").slice(-300) : ""}`));
   p.stderr!.setEncoding("utf8").on("data", d => { err = (err + d).slice(-4000); }); p.stdin!.on("error", () => {});
   p.stdout!.setEncoding("utf8").on("data", d => {
     buf += d; if (buf.length > 2e7) buf = ""; let i; while ((i = buf.indexOf("\n")) >= 0) {
@@ -101,7 +102,7 @@ function processo(m: Mcp, cwd: string): Filo {
     manda: (method, params = {}, o = {}) => {
       if (morto) return Promise.reject(new Rotto(morto)); const pr = filo.moderno ? { ...params, _meta: { ...META(), ...params._meta } } : params; if (o.notifica) { scrivi({ jsonrpc: "2.0", method, params: pr }); return Promise.resolve(); }
       return new Promise((ok, no) => {
-        const n = ++id, fuori = (e: Error) => { attese.delete(n); no(e); }, t = setTimeout(() => fuori(new Rotto("il server non risponde")), o.attesa || 60000), ab = () => { scrivi({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: n } }); fuori(new Error("interrotto dall'utente")); };
+        const n = ++id, fuori = (e: Error) => { attese.delete(n); no(e); }, t = setTimeout(() => fuori(new Rotto(pm("il server non risponde"))), o.attesa || 60000), ab = () => { scrivi({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: n } }); fuori(new Error(pm("interrotto dall'utente"))); };
         const via = () => { clearTimeout(t); o.signal?.removeEventListener("abort", ab); }; attese.set(n, { ok: x => { via(); ok(x); }, no: e => { via(); no(e); } }); o.signal?.addEventListener("abort", ab, { once: true }); scrivi({ jsonrpc: "2.0", id: n, method, params: pr });
       });
     } }; return filo;
@@ -112,12 +113,12 @@ function rete(m: Mcp): Filo {
     manda: async (method, params = {}, o = {}) => {
       const pr = filo.moderno ? { ...params, _meta: { ...META(), ...params._meta } } : params, n = ++id, h: Record<string, string> = { ...m.headers, "content-type": "application/json", accept: "application/json, text/event-stream" };
       if (sessione) h["mcp-session-id"] = sessione; if (filo.moderno) { h["mcp-protocol-version"] = MODERNA; h["mcp-method"] = method; if (params.name) h["mcp-name"] = params.name; } else if (versione) h["mcp-protocol-version"] = versione;
-      const r = await fetch(m.url!, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...(o.notifica ? {} : { id: n }), method, params: pr }), signal: AbortSignal.any([AbortSignal.timeout(o.attesa || 60000), ...(o.signal ? [o.signal] : [])]) }).catch(e => { if (o.signal?.aborted) throw new Error("interrotto dall'utente"); throw new Rotto("non risponde: " + ((e as any).cause?.message || e.message)); });
+      const r = await fetch(m.url!, { method: "POST", headers: h, body: JSON.stringify({ jsonrpc: "2.0", ...(o.notifica ? {} : { id: n }), method, params: pr }), signal: AbortSignal.any([AbortSignal.timeout(o.attesa || 60000), ...(o.signal ? [o.signal] : [])]) }).catch(e => { if (o.signal?.aborted) throw new Error(pm("interrotto dall'utente")); throw new Rotto(pm`non risponde: ${(e as any).cause?.message || e.message}`); });
       sessione = r.headers.get("mcp-session-id") || sessione; if (o.notifica) { await r.body?.cancel(); return; }
       const leggi = (t: string) => { try { const j = JSON.parse(t); for (const x of Array.isArray(j) ? j : [j]) if (x.id === n || (x.error && x.id == null)) return x; } catch {} return undefined; }; let j: any;
       if (/event-stream/.test(r.headers.get("content-type") || "")) { let b = ""; const dec = new TextDecoder(); for await (const c of r.body as any) { b += dec.decode(c, { stream: true }); let i; while (!j && (i = b.search(/\r?\n\r?\n/)) >= 0) { j = leggi(b.slice(0, i).split(/\r?\n/).filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n")); b = b.slice(i).replace(/^(\r?\n){2}/, ""); } if (j) break; } }
       else j = leggi(await r.text());
-      if (j?.error) throw new Rotto(String(j.error.message || "errore"), j.error.code); if (!r.ok) throw new Rotto(r.status === 401 || r.status === 403 ? "accesso negato: serve una chiave valida nelle intestazioni" : "ha risposto " + r.status, r.status); if (!j) throw new Rotto("risposta vuota");
+      if (j?.error) throw new Rotto(String(j.error.message || "errore"), j.error.code); if (!r.ok) throw new Rotto(r.status === 401 || r.status === 403 ? pm("accesso negato: serve una chiave valida nelle intestazioni") : pm`ha risposto ${r.status}`, r.status); if (!j) throw new Rotto(pm("risposta vuota"));
       if (method === "initialize") versione = j.result?.protocolVersion || VERSIONE; return j.result;
     } }; return filo;
 }
@@ -126,7 +127,7 @@ interface Aperto { filo: Filo; conf: string; usato: number; t?: NodeJS.Timeout }
 const aperti = new Map<string, Promise<Aperto>>(), stati = new Map<string, { state: McpState["state"]; error?: string }>();
 /** Apre il collegamento, o riusa quello aperto. Prima si prova il saluto usato da quasi tutti i server; chi segue la versione 2026 lo rifiuta e si passa a quella. */
 function apri(name: string): Promise<Aperto> {
-  const m = loadSettings().mcp[name]; if (!m) throw new Error(`il server ${name} non è configurato`); const conf = JSON.stringify(m), pronto = aperti.get(name);
+  const m = loadSettings().mcp[name]; if (!m) throw new Error(pm`il server ${name} non è configurato`); const conf = JSON.stringify(m), pronto = aperti.get(name);
   const nuovo = async (): Promise<Aperto> => {
     stati.set(name, { state: "avvio" }); const filo = m.url ? rete(m) : processo(m, DIRS.data);
     try {
@@ -145,15 +146,15 @@ function riposa(name: string, a: Aperto) { a.usato = Date.now(); clearTimeout(a.
 export async function usaMcp(server: string, tool: string, args: any, signal?: AbortSignal): Promise<{ text: string; error: boolean }> {
   let a = await apri(server), r: any; const chiedi = () => a.filo.manda("tools/call", { name: tool, arguments: args }, { signal, attesa: 180000 });
   try { r = await chiedi(); } catch (e) { if (signal?.aborted || (a.filo.vivo() && (e as Rotto).code !== 404)) throw e; a.filo.chiudi(); aperti.delete(server); a = await apri(server); r = await chiedi(); } // sessione scaduta o programma chiuso: un nuovo tentativo
-  riposa(server, a); if (r?.resultType && r.resultType !== "complete") throw new Error("lo strumento chiede dati in più, e questo non è ancora possibile qui");
-  const parti = (r?.content || []).map((c: any) => c.type === "text" ? c.text : c.type === "resource" ? c.resource?.text || `[risorsa ${c.resource?.uri}]` : c.type === "resource_link" ? `[${c.name || "risorsa"}: ${c.uri}]` : c.type === "image" ? "[immagine non mostrata al modello]" : `[contenuto ${c.type}]`);
-  return { text: parti.join("\n").trim() || (r?.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : "(nessun risultato)"), error: r?.isError === true };
+  riposa(server, a); if (r?.resultType && r.resultType !== "complete") throw new Error(pm("lo strumento chiede dati in più, e questo non è ancora possibile qui"));
+  const parti = (r?.content || []).map((c: any) => c.type === "text" ? c.text : c.type === "resource" ? c.resource?.text || pm`[risorsa ${c.resource?.uri}]` : c.type === "resource_link" ? `[${c.name || pm("risorsa")}: ${c.uri}]` : c.type === "image" ? pm("[immagine non mostrata al modello]") : pm`[contenuto ${c.type}]`);
+  return { text: parti.join("\n").trim() || (r?.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : pm("(nessun risultato)")), error: r?.isError === true };
 }
 /** Si collega adesso e aggiorna l'elenco degli strumenti. */
 export async function provaMcp(name: string): Promise<McpState> { const v = await aperti.get(name)?.catch(() => undefined); v?.filo.chiudi(); aperti.delete(name); riposa(name, await apri(name)); return statoMcp().find(x => x.name === name)!; }
 /** Prima di una risposta: chi è acceso ma non ha ancora detto quali strumenti ha viene collegato adesso. Senza, il modello non li vedrebbe e nessuno se ne accorgerebbe. */
 export async function collegaMcp(names: string[], su: (n: string) => void = () => {}): Promise<void> {
-  await Promise.all(statoMcp().filter(x => names.includes(x.name) && !x.at).map(async x => { su(x.name); try { await provaMcp(x.name); } catch (e) { throw new Error(`La connessione “${x.name}” non parte: ${(e as Error).message} Spegnila in questa chat, oppure controllala nella pagina Connessioni.`); } }));
+  await Promise.all(statoMcp().filter(x => names.includes(x.name) && !x.at).map(async x => { su(x.name); try { await provaMcp(x.name); } catch (e) { throw new Error(tr`La connessione “${x.name}” non parte: ${(e as Error).message} Spegnila in questa chat, oppure controllala nella pagina Connessioni.`); } }));
 }
 export function statoMcp(): McpState[] { return Object.entries(loadSettings().mcp).map(([name, m]) => { const n = noti()[name], ok = n && n.conf === firma(m); return { name, ...(stati.get(name) || { state: "spento" as const }), tools: ok ? n.tools : [], at: ok ? n.at : 0 }; }); }
 export function chiudiMcp() { for (const p of aperti.values()) p.then(a => a.filo.chiudi(), () => {}); aperti.clear(); }

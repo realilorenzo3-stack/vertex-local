@@ -4,8 +4,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DIRS, type Effort } from "./config.ts";
+import { lingua, tr } from "./lingua.ts";
 
-export interface Chat { id: string; title: string; created: number; updated: number; model: string; effort: Effort; system: string; workspace: string; web: number; auto: number; summary: string; keepFrom: number; verify: string; allow: string; agent: string; mcp: string; team: number }
+export interface Chat { id: string; title: string; created: number; updated: number; model: string; effort: Effort; system: string; workspace: string; web: number; auto: number; summary: string; keepFrom: number; verify: string; allow: string; agent: string; mcp: string; team: number; /** La lingua delle istruzioni e degli esiti che legge il modello: quella dell'interfaccia quando la chat è nata. */ lingua: string }
 export interface Row { id: number; chat: string; role: "user" | "assistant" | "tool"; content: string; sent: string; reasoning: string; calls: string; callId: string; name: string; meta: string; side: string }
 export interface Doc { id: string; chat: string; name: string; kind: string; text: string; path: string; tokens: number; pages: number }
 
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS docs(id TEXT PRIMARY KEY,chat TEXT REFERENCES chats(i
 CREATE TABLE IF NOT EXISTS snaps(id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT REFERENCES chats(id) ON DELETE CASCADE,turn INT,root TEXT,path TEXT,before BLOB,after TEXT);
 CREATE TABLE IF NOT EXISTS notes(key TEXT PRIMARY KEY,text TEXT,created INT);`);
 // Colonne aggiunte dopo la 0.1: gli archivi esistenti si aggiornano da soli.
-for (const [t, c, d] of [["chats", "verify", "TEXT DEFAULT ''"], ["chats", "allow", "TEXT DEFAULT '[]'"], ["messages", "side", "TEXT DEFAULT ''"], ["chats", "agent", "TEXT DEFAULT ''"], ["chats", "mcp", "TEXT DEFAULT '[]'"], ["chats", "team", "INT DEFAULT 0"], ["notes", "chat", "TEXT DEFAULT ''"]]) if (!db.prepare(`PRAGMA table_info(${t})`).all().some((x: any) => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
+for (const [t, c, d] of [["chats", "verify", "TEXT DEFAULT ''"], ["chats", "allow", "TEXT DEFAULT '[]'"], ["messages", "side", "TEXT DEFAULT ''"], ["chats", "agent", "TEXT DEFAULT ''"], ["chats", "mcp", "TEXT DEFAULT '[]'"], ["chats", "team", "INT DEFAULT 0"], ["notes", "chat", "TEXT DEFAULT ''"], ["chats", "lingua", "TEXT DEFAULT 'it'"]]) if (!db.prepare(`PRAGMA table_info(${t})`).all().some((x: any) => x.name === c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${d}`);
 /** Porta nel file principale ciò che è ancora nel registro di SQLite e lo svuota: anche lì restano copie dei testi eliminati. */
 const svuotaRegistro = () => { try { db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get(); } catch {} };
 // Una volta sola: gli archivi fatti fino alla 0.8.2 contengono ancora pezzi di chat eliminate, e appunti di documenti che non si sa più di quale chat siano.
@@ -46,8 +47,8 @@ export const store = {
   chat: (id: string) => db.prepare("SELECT * FROM chats WHERE id=?").get(id) as unknown as Chat | undefined,
   createChat(c: Partial<Chat>): Chat {
     const id = uid(), t = Date.now();
-    db.prepare("INSERT INTO chats(id,title,created,updated,model,effort,system,workspace,web,auto,verify,agent,mcp,team) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(id, c.title || "Nuova chat", t, t, c.model || "", c.effort || "minimo", c.system || "", c.workspace || "", c.web ? 1 : 0, c.auto || 0, c.verify || "", c.agent || "", c.mcp || "[]", c.team ? 1 : 0);
+    db.prepare("INSERT INTO chats(id,title,created,updated,model,effort,system,workspace,web,auto,verify,agent,mcp,team,lingua) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(id, c.title || tr("Nuova chat"), t, t, c.model || "", c.effort || "minimo", c.system || "", c.workspace || "", c.web ? 1 : 0, c.auto || 0, c.verify || "", c.agent || "", c.mcp || "[]", c.team ? 1 : 0, c.lingua || lingua());
     return this.chat(id)!;
   },
   updateChat(id: string, p: Partial<Chat>) {
@@ -58,11 +59,11 @@ export const store = {
   /** Copia la chat fino al messaggio indicato: si può provare un'altra strada senza perdere la prima. In un colpo solo: una scrittura per messaggio su una chat lunga bloccava Vertex per secondi. */
   fork(id: string, before: number): Chat { return this.insieme(() => this.copia(id, before)); },
   copia(id: string, before: number): Chat {
-    const c = this.chat(id)!, n = this.createChat({ ...c, title: c.title + " (copia)" }), docs = new Map<string, string>(); let primo = 0;
+    const c = this.chat(id)!, n = this.createChat({ ...c, title: tr`${c.title} (copia)` }), docs = new Map<string, string>(); let primo = 0;
     db.prepare("UPDATE chats SET allow='[]' WHERE id=?").run(n.id);
     for (const d of this.docs(id)) { let p = d.path; if (d.kind === "img") try { p = uid() + uid().slice(0, 8) + path.extname(d.path); fs.copyFileSync(path.join(DIRS.files, d.path), path.join(DIRS.files, p)); docs.set(d.path, p); } catch { continue; } docs.set(d.id, this.addDoc({ ...d, path: p, chat: n.id }).id); }
     const righe = db.prepare("SELECT * FROM messages WHERE chat=? AND id<? ORDER BY id").all(id, before) as unknown as Row[];
-    for (const r of righe) { let meta = r.meta; for (const [a, b] of docs) meta = meta.replaceAll(a, b); const k = this.add({ ...r, chat: n.id, meta }); if (r.sent.includes(`recall con id ${r.id}]`)) this.setSent(k, r.sent.replaceAll(`recall con id ${r.id}]`, `recall con id ${k}]`)); if (!primo && r.id >= c.keepFrom) primo = k; }
+    for (const r of righe) { let meta = r.meta; for (const [a, b] of docs) meta = meta.replaceAll(a, b); const k = this.add({ ...r, chat: n.id, meta }); const sent = r.sent.replace(new RegExp(`(recall (?:con|with) id )${r.id}\\]`, "g"), (_, x) => x + k + "]"); if (sent !== r.sent) this.setSent(k, sent); if (!primo && r.id >= c.keepFrom) primo = k; }
     // Il riassunto vale solo se la copia comprende tutto ciò che riassume.
     if (c.summary && before > c.keepFrom && primo) this.updateChat(n.id, { summary: c.summary, keepFrom: primo }); return this.chat(n.id)!;
   },

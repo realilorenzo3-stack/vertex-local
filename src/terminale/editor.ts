@@ -1,4 +1,5 @@
 // La casella in cui si scrive: più righe, storico, testi incollati lunghi mostrati come etichetta.
+import { tr } from "../lingua.ts";
 import { t } from "./colori.ts";
 import { caratteri, largh } from "./larghezza.ts";
 import type { Tasto } from "./tasti.ts";
@@ -12,7 +13,7 @@ export class Editor {
   svuota() { const x = this.testo; this.imposta(""); this.blocchi = []; return x; }
   /** Il testo vero, con gli incolla al loro posto. */
   get intero() { return this.testo.replace(/[\ue100-\ue1ff]/g, c => this.blocchi[c.charCodeAt(0) - BASE] ?? ""); }
-  etichetta(c: string) { const x = this.blocchi[c.charCodeAt(0) - BASE] || "", n = x.split("\n").length; return `[incollato: ${n > 1 ? n + " righe" : x.length + " caratteri"}]`; }
+  etichetta(c: string) { const x = this.blocchi[c.charCodeAt(0) - BASE] || "", n = x.split("\n").length; return n > 1 ? tr`[incollato: ${n} righe]` : tr`[incollato: ${x.length} caratteri]`; }
   /** Il testo come si vede, per il messaggio inviato. */
   get visibile() { return this.testo.replace(/[\ue100-\ue1ff]/g, c => this.etichetta(c)); }
   scrivi(s: string) { s = s.replace(/[\ue000-\uf8ff]/g, ""); this.testo = this.testo.slice(0, this.pos) + s + this.testo.slice(this.pos); this.pos += s.length; this.h = -1; }

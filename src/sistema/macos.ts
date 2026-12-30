@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Sistema } from "./tipi.ts";
+import { tr } from "../lingua.ts";
 
 const MB = 2 ** 20, TOTALE = os.totalmem() / MB;
 /** Quanta memoria Apple concede alla scheda: due terzi, tre quarti sui Mac grandi. */
@@ -17,13 +18,19 @@ export function memoriaMac(totale: number, limite: number, vmstat: string): numb
 }
 /** Memoria per il motore su un Mac usato normalmente: gli altri programmi ne tengono circa 5,5 GB. */
 export const tipicaMac = (totale: number) => Math.floor(Math.min(tettoMac(totale), Math.max(totale / 2, totale - 5500)));
-/** Una finestra di scelta del Mac. "" se si annulla: osascript esce con errore -128. */
-const scegli = (che: string) => new Promise<string>((ok, no) => execFile("osascript", ["-e", "activate", "-e", `POSIX path of (${che})`], { encoding: "utf8" }, (e, o, err) => e ? /-128/.test(err) ? ok("") : no(e) : ok(o.trim().replace(/(.)\/$/, "$1"))));
+/** Il pannello di scelta di macOS, aperto da osascript. "" se si annulla. Titolo e tipo arrivano come argomenti, fuori dal codice.
+ *  Non è "choose file" preceduto da "activate": su macOS 27 quel comando aspetta due secondi, non ottiene niente e la tastiera resta al programma di sotto.
+ *  Livello 8 (pannello modale): sta sopra le finestre normali anche se macOS non lo rende attivo. 1 e 256: si unisce allo spazio in uso, anche a tutto schermo. */
+export const PANNELLO = `function run([titolo, cartella]) { ObjC.import("AppKit"); const app = $.NSApplication.sharedApplication, p = $.NSOpenPanel.openPanel; app.setActivationPolicy(1);
+p.message = titolo; p.canChooseDirectories = !!cartella; p.canChooseFiles = !cartella; p.canCreateDirectories = !!cartella; p.allowsMultipleSelection = !cartella; p.level = 8; p.collectionBehavior = 1 | 256; app.activateIgnoringOtherApps(true); return p.runModal == 1 ? p.URLs.js.map(x => x.path.js).join("\\n") : ""; }`;
+const scegli = (titolo: string, cartella: boolean, signal?: AbortSignal) => new Promise<string>((ok, no) => execFile("osascript", ["-l", "JavaScript", "-e", PANNELLO, titolo, cartella ? "1" : ""], { encoding: "utf8", signal }, (e, o) => e ? no(e) : ok(o.replace(/\n$/, ""))));
 const leggi = (exe: string, a: string[]) => new Promise<string>(ok => execFile(exe, a, { timeout: 6000, encoding: "utf8" }, (e, o) => ok(e ? "" : o)));
 
 export const macos: Sistema = {
   nome: "macOS, zsh", shell: "zsh", server: "llama-server", gruppo: true, motoreDa: 5, unificata: true, finestraMax: TOTALE < 12 * 1024 ? 16384 : Infinity,
   get versione() { try { return "macOS " + /<key>ProductVersion<\/key>\s*<string>([\d.]+)</.exec(fs.readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8"))![1]; } catch { return `macOS (Darwin ${os.release()})`; } },
+  // La prima delle lingue scelte nelle Impostazioni. L'app aperta dal Finder non riceve LANG, e senza quello Node direbbe sempre inglese.
+  lingua: () => { try { return /[a-z]{2,3}(-\w+)*/i.exec(execFileSync("defaults", ["read", "-g", "AppleLanguages"], { encoding: "utf8", timeout: 3000 }))?.[0] || ""; } catch { return ""; } },
   librerie: [], pezzi: [],
   dati: path.join(os.homedir(), "Library", "Application Support", "Vertex"),
   motore: { files: [["llama-b13718-bin-macos-arm64.tar.gz", "51e7cdb802fd2cf885bee0ef85ae0af97c4d39527b25d0cc19825ac86fbfd852"]], byte: 17924462 },
@@ -33,9 +40,9 @@ export const macos: Sistema = {
   programma: (exe, args) => [exe, args, false],
   chiudi: pid => { for (const p of [-pid, pid]) try { process.kill(p, "SIGKILL"); return; } catch {} },
   attivo: (pid, exe) => { try { return path.basename(execFileSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).trim()) === path.basename(exe); } catch { return false; } },
-  cartella: () => scegli('choose folder with prompt "Cartella di lavoro per Vertex"'),
+  cartella: segno => scegli(tr("Cartella di lavoro per Vertex"), true, segno),
   // Senza filtro sul tipo: macOS non conosce i GGUF, e con un filtro sbagliato non si potrebbe scegliere niente. Se il file non va bene lo dice Vertex.
-  modello: () => scegli('choose file with prompt "Scegli il file del modello (.gguf)"'),
+  modello: segno => scegli(tr("Scegli il file del modello (.gguf). Se è diviso in parti, ne basta una"), false, segno).then(x => x.split("\n").filter(Boolean)),
   appunti: testo => new Promise((ok, no) => { const p = execFile("pbcopy", [], { env: { ...process.env, LC_CTYPE: "UTF-8" } }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
   apri: url => { spawn("open", [url], { stdio: "ignore", detached: true }).unref(); },
   estrai: (file, dove) => spawnSync("tar", ["-xf", file, "-C", dove]).status === 0,
@@ -50,5 +57,5 @@ export const macos: Sistema = {
     return { nome: nome.trim() || "Mac", totale: Math.floor(limite || tettoMac(TOTALE)), libera: memoriaMac(TOTALE, limite, v) };
   },
   // Darwin 22.4 è macOS 13.3: prima il motore ufficiale non si avvia.
-  ostacoli: () => { const [a, b] = os.release().split(".").map(Number); return process.arch !== "arm64" ? ["Serve un Mac con processore Apple (M1 o successivo)."] : a < 22 || a === 22 && b < 4 ? ["Serve macOS 13.3 o successivo: aggiorna il sistema da Impostazioni, Generali."] : []; },
+  ostacoli: () => { const [a, b] = os.release().split(".").map(Number); return process.arch !== "arm64" ? [tr("Serve un Mac con processore Apple (M1 o successivo).")] : a < 22 || a === 22 && b < 4 ? [tr("Serve macOS 13.3 o successivo: aggiorna il sistema da Impostazioni, Generali.")] : []; },
 };

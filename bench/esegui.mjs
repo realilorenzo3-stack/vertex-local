@@ -1,7 +1,7 @@
 // Esegue le prove su Vertex o su pi, con lo stesso modello e lo stesso motore.
-// uso: node bench/esegui.mjs vertex|pi [prova,prova…] [--ctx 32768] [--limite 180]
-import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { spawn, execFile } from "node:child_process"; import { PROVE } from "./prove.mjs";
-const [chi = "vertex", scelte = ""] = process.argv.slice(2).filter((a, i, l) => !a.startsWith("--") && !["--ctx", "--limite", "--modello", "--esito"].includes(l[i - 1])), opt = (k, d) => { const i = process.argv.indexOf("--" + k); return i > 0 ? process.argv[i + 1] : d; };
+// uso: node bench/esegui.mjs vertex|pi [prova,prova…] [--ctx 32768] [--limite 180] [--lingua en]
+import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { spawn, execFile } from "node:child_process"; import { INGLESE, PROVE } from "./prove.mjs";
+const [chi = "vertex", scelte = ""] = process.argv.slice(2).filter((a, i, l) => !a.startsWith("--") && !["--ctx", "--limite", "--modello", "--esito", "--lingua"].includes(l[i - 1])), opt = (k, d) => { const i = process.argv.indexOf("--" + k); return i > 0 ? process.argv[i + 1] : d; };
 const LIM = +opt("limite", 180) * 1000, MODEL = opt("modello", "Qwen4-35B-A3B-UD-IQ2_XXS"), B = `http://127.0.0.1:${process.env.VERTEX_PORT || 47900}/api/`, H = { "x-vertex": "1", "content-type": "application/json" };
 const vertex = async (dir, chiedi, LIM) => {
   const c = await (await fetch(B + "chats", { method: "POST", headers: H, body: JSON.stringify({ model: MODEL, effort: "minimo", workspace: dir, auto: 2 }) })).json(), out = { testo: "", letti: 0, riusati: 0, scritti: 0, passi: 0, picco: 0, note: [] }, fine = Date.now() + LIM;
@@ -21,7 +21,7 @@ const pi = (dir, chiedi, LIM) => new Promise(ok => {
 });
 let buone = 0; const nomi = scelte ? scelte.split(",") : Object.keys(PROVE), righe = [];
 for (const k of nomi) {
-  const P = PROVE[k], dir = fs.mkdtempSync(path.join(os.tmpdir(), `banco-${k}-`)); P.prepara(dir); const t0 = Date.now(), o = await (chi === "pi" ? pi : vertex)(dir, P.chiedi, Math.max(LIM, (P.limite || 0) * 1000)), s = (Date.now() - t0) / 1000; let ok = false; try { ok = !!P.controlla(dir, o.testo); } catch {}
+  const P = PROVE[k], dir = fs.mkdtempSync(path.join(os.tmpdir(), `banco-${k}-`)); P.prepara(dir); const t0 = Date.now(), o = await (chi === "pi" ? pi : vertex)(dir, opt("lingua", "it") === "en" ? INGLESE[k] : P.chiedi, Math.max(LIM, (P.limite || 0) * 1000)), s = (Date.now() - t0) / 1000; let ok = false; try { ok = !!P.controlla(dir, o.testo); } catch {}
   if (ok) buone++; righe.push({ prova: k, ok, s: +s.toFixed(1), ...o, testo: ok ? undefined : o.testo.slice(0, 500) }); console.log(`${ok ? "OK " : "NO "} ${k.padEnd(10)} ${s.toFixed(0).padStart(4)}s  letti ${String(o.letti).padStart(6)}  riusati ${String(o.riusati).padStart(7)}  scritti ${String(o.scritti).padStart(5)}  passi ${String(o.passi).padStart(2)}  picco ${String(o.picco).padStart(6)}  ${o.note.join("; ")}`); if (!ok) console.log("     " + o.testo.replace(/\s+/g, " ").slice(0, 240));
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch {}
 }
