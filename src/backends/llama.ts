@@ -4,8 +4,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DIRS, loadSettings, RITMO, type Effort } from "../config.ts";
-import { jobs } from "../downloads.ts";
+import { DIRS, loadSettings, registra, RITMO, type Effort } from "../config.ts";
+import { GUASTO, jobs, mancanti } from "../downloads.ts";
 import { sistema } from "../sistema/index.ts";
 import { thinkingOptions } from "../engine.ts";
 import { kvMB, weigh, type Weights } from "../models.ts";
@@ -157,9 +157,15 @@ export function llamaArgs(o: Pick<Open, "model" | "ctx" | "vision">, vram?: numb
   return a;
 }
 
+const leggiRegistro = () => { try { return fs.readFileSync(path.join(DIRS.logs, "motore.log"), "utf8"); } catch { return ""; } };
+/** Il motore tiene in RAM le parti del modello che non stanno nella scheda. Se altri programmi l'hanno occupata le legge dal disco a ogni parola: funziona, ma molto più piano, e chi non lo sa pensa che Vertex sia rotto. */
+export function pocaRam(registro: string, libera: number, totale: number): string | undefined {
+  const m = /store_extra: (\d+) MiB of experts in RAM, (\d+) MiB only in the file/.exec(registro), tutto = /they stay in the mapped file/.test(registro); if (libera > totale * .52 || !tutto && !(m && +m[2] > 700)) return;
+  return `C'è poca RAM libera (${libera.toFixed(1).replace(".", ",")} GB): ${tutto ? "il modello legge dal disco a ogni parola e sarà molto più lento, anche otto volte" : `${(+m![2] / 1024).toFixed(1).replace(".", ",")} GB del modello restano sul disco e sarà più lento`}. Chiudi i programmi che non usi, di solito il browser con molte schede, poi libera la memoria (impostazioni, o /libera nel terminale) e scrivi di nuovo.`;
+}
 export async function openLlama(o: Open): Promise<Backend> {
   const key = crypto.randomBytes(24).toString("hex"), scheda = await sistema.scheda(), free = scheda?.libera || undefined, list = enginesFor(o.model, sistema.ostacoli(scheda).length ? undefined : free); let w: Weights | undefined; try { w = weigh(o.model); } catch {}
-  if (list.length > 1 && fermato(o.model.id, list[0].label)) list.shift();
+  const riserva = list.length > 1 && fermato(o.model.id, list[0].label) && !!list.shift(); let date = 0;
   let l = list[0]; if (!l) { const j = jobs.get("motore"); throw new Error(j?.state === "scarico" ? `Il motore si sta ancora scaricando (${Math.floor(j.done / j.total * 100)}%): riprova fra poco.` : "Manca il motore: installalo dalla pagina Modelli o con  vertex motore installa"); }
   // Un modello denso molto più grande della memoria comune non è lento: blocca il computer. Meglio dirlo prima di caricarlo.
   const totale = os.totalmem() / 2 ** 20; if (sistema.unificata && !o.model.moe && w && w.rest + kvMB(w, 8192) + 400 > totale * .75) throw new Error(TROPPO(w.rest + kvMB(w, 8192) + 400, free || totale / 2));
@@ -168,7 +174,7 @@ export async function openLlama(o: Open): Promise<Backend> {
     piano = undefined; if (l.own && sistema.unificata && free && w) { piano = await pianifica(o.model, w, free - less, chiesta, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)); o = { ...o, ctx: piano.ctx }; }
     else if (!chiesta) o = { ...o, ctx: l.own && free && w ? ownCtx(o.model, free - less, w, o.vision) : Math.min(sistema.finestraMax, autoCtx(o.model, free, w, o.vision)) };
   };
-  const annota = (e: unknown, n?: Exe) => fs.appendFileSync(path.join(DIRS.logs, "vertex.log"), `${new Date().toISOString()} ${l.label} non parte con ${o.model.id}${n ? `, passo a ${n.label}` : ""}: ${(e as Error).message}\n`), passa = (n: Exe, e: unknown) => { annota(e, n); l = n; };
+  const annota = (e: unknown, n?: Exe) => registra(`${l.label} non parte con ${o.model.id}${n ? `, passo a ${n.label}` : ""}: ${(e as Error).message}`), passa = (n: Exe, e: unknown) => { annota(e, n); l = n; };
   // Se il motore nostro non sa stimare un modello insolito si usa quello ufficiale. Se il modello non ci sta, invece, non ci starebbe nemmeno lì.
   try { await scegli(); } catch (e) { if (!list[1] || /troppo grande/.test((e as Error).message)) throw e; passa(list[1], e); await scegli(); }
   let proc!: Awaited<ReturnType<typeof launch>>, url = "", http!: ReturnType<typeof client>;
@@ -180,6 +186,7 @@ export async function openLlama(o: Open): Promise<Backend> {
   // Chi installa oggi non ha ancora un profilo: si parte da quello fatto da noi con testi qualunque, che poi si adatta all'uso. Il motore per Mac non usa ancora i profili.
   const seme = path.join(import.meta.dirname, "..", "..", "motore", "profili", path.basename(profile)); if (l.own && !sistema.unificata && !fs.existsSync(profile) && fs.existsSync(seme)) { fs.mkdirSync(path.dirname(profile), { recursive: true }); fs.copyFileSync(seme, profile); }
   // Se la VRAM non basta (un altro programma l'ha occupata nel frattempo) si riprova con una cache più piccola, poi con l'altro motore.
+  const ramPrima = os.freemem() / 2 ** 30;
   for (let less = 0; ; less += 900) {
     const nostro = { ...base, VERTEX_STORE: "1", VERTEX_PROFILE: profile, VERTEX_RITMO: RITMO }, solo = { VERTEX_SOLO_TESTO: "1" }, testo = o.vision ? {} : solo;
     const env = !l.own ? base : sistema.unificata ? nostro : interi(o.model) ? { ...base, ...testo } : !o.model.moe ? { ...base, ...solo, VERTEX_GIOSTRA: "1", GGML_OP_OFFLOAD_MIN_BATCH: "1" }
@@ -192,7 +199,7 @@ export async function openLlama(o: Open): Promise<Backend> {
     } catch (e) {
       if (o.signal?.aborted) throw e;
       if (free && (o.model.moe || l.own) && less < (l.own ? 900 : 1800) && (!(piano || interi(o.model)) || await scegli(less + 900).then(() => true, () => false))) continue;
-      const next = list[list.indexOf(l) + 1]; if (!next) { annota(e); throw e; }
+      const next = list[list.indexOf(l) + 1]; if (!next) { annota(e); const via = mancanti(); if (via.length) throw new Error(`Il motore non parte. ${GUASTO(via)} Per rimetterli: pagina Modelli, Ripara, oppure  vertex motore installa`); throw e; }
       passa(next, e); less = -900; await scegli();
     }
   }
@@ -200,10 +207,12 @@ export async function openLlama(o: Open): Promise<Backend> {
   // Alcuni template rifiutano certe combinazioni: si provano senza generare nulla e si tiene la prima accettata.
   const thinking: any = {}; for (const e of ["minimo", "normale", "alto"] as Effort[]) for (const x of thinkingOptions(e, { levels, effort })) { thinking[e] = x; if (await http.json("/apply-template", { messages: [{ role: "user", content: "a" }], ...x }).then(() => true, () => false)) break; }
   return {
+    lento: riserva ? "Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova." : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
     label: l.label, piano: piano && (piano.intero ? "tutto in memoria" : `${Math.round(piano.cache / w!.experts * 100)}% degli esperti in memoria (${piano.cache} MB)`) + `, blocchi da ${piano.ub}`, ctx: props.default_generation_settings?.n_ctx || o.ctx, ...proc,
     stop: () => { if (proc.alive()) dimenticaCadute(o.model.id, l.label); return proc.stop(); },
     caps: { slots: true, tokenize: true, grammar: true, levels, effort, resize: false }, thinking,
-    chat: (b, s) => http.raw("/v1/chat/completions", b, s),
+    // Dieci risposte finite bene: la caduta di prima era un caso, e la prossima non è "di fila".
+    chat: (b, s) => { if (++date === 11) dimenticaCadute(o.model.id, l.label); return http.raw("/v1/chat/completions", b, s); },
     count: async t => (await http.json("/tokenize", { content: t })).tokens.length,
     // Legge in anticipo la parte già nota della prossima richiesta, senza generare nulla.
     warm: async (body, head, s) => {

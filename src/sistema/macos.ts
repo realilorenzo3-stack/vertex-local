@@ -17,12 +17,14 @@ export function memoriaMac(totale: number, limite: number, vmstat: string): numb
 }
 /** Memoria per il motore su un Mac usato normalmente: gli altri programmi ne tengono circa 5,5 GB. */
 export const tipicaMac = (totale: number) => Math.floor(Math.min(tettoMac(totale), Math.max(totale / 2, totale - 5500)));
+/** Una finestra di scelta del Mac. "" se si annulla: osascript esce con errore -128. */
+const scegli = (che: string) => new Promise<string>((ok, no) => execFile("osascript", ["-e", "activate", "-e", `POSIX path of (${che})`], { encoding: "utf8" }, (e, o, err) => e ? /-128/.test(err) ? ok("") : no(e) : ok(o.trim().replace(/(.)\/$/, "$1"))));
 const leggi = (exe: string, a: string[]) => new Promise<string>(ok => execFile(exe, a, { timeout: 6000, encoding: "utf8" }, (e, o) => ok(e ? "" : o)));
 
 export const macos: Sistema = {
   nome: "macOS, zsh", shell: "zsh", server: "llama-server", gruppo: true, motoreDa: 5, unificata: true, finestraMax: TOTALE < 12 * 1024 ? 16384 : Infinity,
   get versione() { try { return "macOS " + /<key>ProductVersion<\/key>\s*<string>([\d.]+)</.exec(fs.readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8"))![1]; } catch { return `macOS (Darwin ${os.release()})`; } },
-  librerie: [],
+  librerie: [], pezzi: [],
   dati: path.join(os.homedir(), "Library", "Application Support", "Vertex"),
   motore: { files: [["llama-b13718-bin-macos-arm64.tar.gz", "51e7cdb802fd2cf885bee0ef85ae0af97c4d39527b25d0cc19825ac86fbfd852"]], byte: 17924462 },
   lms: path.join(os.homedir(), ".lmstudio", "bin", "lms"), python: "python3",
@@ -31,8 +33,9 @@ export const macos: Sistema = {
   programma: (exe, args) => [exe, args, false],
   chiudi: pid => { for (const p of [-pid, pid]) try { process.kill(p, "SIGKILL"); return; } catch {} },
   attivo: (pid, exe) => { try { return path.basename(execFileSync("ps", ["-p", String(pid), "-o", "comm="], { encoding: "utf8" }).trim()) === path.basename(exe); } catch { return false; } },
-  // Se si annulla, osascript esce con errore -128.
-  cartella: () => new Promise((ok, no) => execFile("osascript", ["-e", "activate", "-e", 'POSIX path of (choose folder with prompt "Cartella di lavoro per Vertex")'], { encoding: "utf8" }, (e, o, err) => e ? /-128/.test(err) ? ok("") : no(e) : ok(o.trim().replace(/(.)\/$/, "$1")))),
+  cartella: () => scegli('choose folder with prompt "Cartella di lavoro per Vertex"'),
+  // Senza filtro sul tipo: macOS non conosce i GGUF, e con un filtro sbagliato non si potrebbe scegliere niente. Se il file non va bene lo dice Vertex.
+  modello: () => scegli('choose file with prompt "Scegli il file del modello (.gguf)"'),
   appunti: testo => new Promise((ok, no) => { const p = execFile("pbcopy", [], { env: { ...process.env, LC_CTYPE: "UTF-8" } }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
   apri: url => { spawn("open", [url], { stdio: "ignore", detached: true }).unref(); },
   estrai: (file, dove) => spawnSync("tar", ["-xf", file, "-C", dove]).status === 0,

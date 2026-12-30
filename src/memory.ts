@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Engine } from "./engine.ts";
 import { store, type Chat, type Doc, type Row } from "./store.ts";
-import { metaOf } from "./context.ts";
+import { metaOf, PENSA } from "./context.ts";
 import { chunk, rank, terms, type Chunk } from "./docs.ts";
 import { existing } from "./tools.ts";
 import { projectFiles } from "./search.ts";
@@ -70,7 +70,8 @@ export function cite(root: string, notes: string, maxChars = 2600): { text: stri
 // ---- lettura completa ----
 export const WANTS_ALL = /\b(riassum\w*|riassunto|sintesi|sintetizza\w*|panoramica|di (?:che )?cosa (?:parla|tratta)|summar\w*|overview|tutt[oaie] (?:il|la|i|le|gli) \w+|leggi(?:lo|la)? (?:per intero|tutto)|elenca tutt\w+|quant[ie] volte)\b/i;
 export interface Plan { parts: string[]; todo: number; seconds: number }
-const PART = 3500, NOTES = 220, keyOf = (model: string, t: string) => crypto.createHash("sha256").update("1|" + model + "|" + t).digest("hex").slice(0, 32);
+// Il numero nella chiave cambia quando cambia il modo di prendere gli appunti: quelli vecchi non si riusano.
+const PART = 3500, NOTES = 220, keyOf = (model: string, t: string) => crypto.createHash("sha256").update("2|" + model + "|" + t).digest("hex").slice(0, 32);
 export function planWhole(engine: Pick<Engine, "ctx" | "speed"> & { model?: { id: string } }, d: Doc): Plan {
   const size = Math.floor(Math.min(PART, engine.ctx * 0.45) * d.text.length / Math.max(1, d.tokens)), parts: string[] = []; let cur = "";
   for (const c of chunk(d.text, 1200)) { if (cur && cur.length + c.text.length > size) { parts.push(cur); cur = ""; } cur += c.text + "\n"; } if (cur) parts.push(cur);
@@ -86,8 +87,8 @@ export async function readWhole(engine: Engine, d: Doc, budget: number, onPart: 
       const key = keyOf(engine.model!.id, p); let n = store.note(key);
       if (n === undefined) {
         onPart(i + 1, parts.length);
-        const r = await engine.generate({ messages: [{ role: "system", content: "Prendi appunti fedeli da un testo." }, { role: "user", content: `<testo>\n${p}\n</testo>\n\nScrivi gli appunti di questa parte: fatti, numeri, nomi, date, conclusioni. Massimo 120 parole, nella lingua del testo. Solo gli appunti, senza introduzione.` }], effort: "minimo", maxTokens: NOTES + 260, temperature: 0.3, signal });
-        n = r.content.trim(); if (n.length < 15) n = p.slice(0, 500); store.setNote(key, n);
+        const r = await engine.generate({ messages: [{ role: "system", content: "Prendi appunti fedeli da un testo." }, { role: "user", content: `<testo>\n${p}\n</testo>\n\nScrivi gli appunti di questa parte: fatti, numeri, nomi, date, conclusioni. Massimo 120 parole, nella lingua del testo. Solo gli appunti, senza introduzione.` }], effort: "minimo", pensa: PENSA, maxTokens: NOTES + 260 + PENSA, temperature: 0.3, signal });
+        n = r.content.trim(); if (n.length < 15) n = p.slice(0, 500); store.setNote(key, n, d.chat);
       }
       notes.push(n);
     }

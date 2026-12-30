@@ -11,6 +11,7 @@ export interface Model {
   moe?: boolean;         // a esperti: quelli usati spesso stanno in VRAM, gli altri in RAM
   bozza?: string;        // modello piccolo che propone le parole a questo, se è denso e più grande della VRAM
   own?: boolean;         // scaricato da Vertex: si può eliminare da qui
+  aggiunto?: string;     // scelto dall'utente con "Aggiungi un modello": il percorso del file, che resta dov'è
   where?: string;        // programma che ha scaricato il file, se non è Vertex
   server?: string; tools?: boolean; levels?: string[];
   weights?: Weights;
@@ -110,24 +111,53 @@ export function strataControl(): string | undefined {
   } catch { return undefined; }
 }
 
+/** Il nome del file di un modello senza estensione né numero della parte. Non è sempre il suo id: vedi doppioni(). */
+export const nomeFile = (f: string) => path.basename(f).replace(/\.gguf$/i, "").replace(/-00001-of-\d+$/, "");
+/** Autori diversi danno lo stesso nome a file diversi (l'originale di unsloth e una sua modifica): si mostrano tutti e due, il secondo con il nome della sua cartella accanto.
+ *  Il nome semplice resta a quello che c'era prima, così chat e impostazioni che lo usano non cambiano modello da sole. Una copia dello stesso modello (stessa cartella, stesso peso: per esempio in LM Studio) si mostra una volta. */
+function doppioni(l: Model[], quando: Map<string, number>): Model[] {
+  const casa = (m: Model) => path.basename(path.dirname(m.path)).replace(/-GGUF$/i, ""), via = new Set<Model>(), altri = new Set<Model>(), presi = new Set(l.map(m => m.id));
+  for (const id of presi) {
+    const g = l.filter(m => m.id === id); if (g.length < 2) continue;
+    const copie = new Set<string>(), unici = g.filter(m => { const k = casa(m).toLowerCase() + "|" + quando.get(m.path + "|peso"); if (copie.has(k)) { via.add(m); return false; } copie.add(k); return true; });
+    for (const m of unici.sort((a, b) => quando.get(a.path)! - quando.get(b.path)!).slice(1)) { let n = `${id} (${casa(m)})`; for (let i = 2; presi.has(n); i++) n = `${id} (${casa(m)} ${i})`; presi.add(n); altri.add(m); m.id = n; m.name = n.replace(/-/g, " "); }
+  }
+  // Quelli con la cartella accanto vanno in fondo: senza una scelta si parte dal primo, e deve restare quello di prima.
+  return [...l.filter(m => !via.has(m) && !altri.has(m)), ...altri];
+}
+/** File che da soli non fanno niente: la parte per le immagini e le bozze. */
+export const ACCOMPAGNA = /mmproj|^mtp-|dflash|dspark/i;
 /** I modelli di bozze stanno accanto a quello grande (DFlash) o nella sua cartella "bozze". Da soli non si propongono. */
 const BOZZE = /[\\/]bozze[\\/][^\\/]+$/;
+const pulito = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** I file che possono accompagnare un modello scelto a mano: le sue parti, la parte per le immagini, le bozze.
+ *  La sua cartella può essere Download, con dentro di tutto: lì un file vale solo se è chiaro che è suo. Se non è chiaro si resta senza immagini, che è meglio di immagini lette a caso. */
+function vicini(f: string): string[] {
+  const dir = path.dirname(f), nome = nomeFile(f), tutti = walk(dir, 0), parti = tutti.filter(x => nomeFile(x.replace(/-\d{5}(-of-\d{5}\.gguf)$/i, "-00001$1")) === nome), testa = (x: string) => { try { return ggufMeta(x, fs.statSync(x).mtimeMs); } catch { return {}; } };
+  const soci = tutti.filter(x => ACCOMPAGNA.test(path.basename(x))), mio = testa(f), solo = tutti.length === parti.length + soci.length, chiamato = pulito(String(mio["general.name"] || "")), largo = mio[mio["general.architecture"] + ".embedding_length"];
+  const suo = (x: string) => { const n = pulito(path.basename(x).replace(/\.gguf$/i, "").replace(/mmproj|dflash\d*|\b(b?f\d\d|i?q\d\w*)\b/gi, "")); return solo || n.length > 5 && pulito(nome).startsWith(n) || chiamato.length > 3 && pulito(String(testa(x)["general.name"] || "")) === chiamato; };
+  const voto = (x: string) => /(^|[-_.])F16/i.test(path.basename(x)) ? 2 : /BF16/i.test(path.basename(x)) ? 1 : 0;
+  // Le immagini arrivano al modello come numeri: se non sono quanti ne aspetta, quel file è di un altro.
+  const vista = soci.filter(x => /mmproj/i.test(path.basename(x)) && suo(x) && [undefined, largo].includes(testa(x)["clip.vision.projection_dim"])).sort((a, b) => voto(b) - voto(a));
+  return [...parti, ...vista, ...soci.filter(x => /dflash/i.test(path.basename(x)) && suo(x)), ...(solo ? walk(path.join(dir, "bozze"), 0) : [])];
+}
 export function listModels(): Model[] {
-  const out: Model[] = [], seen = new Set<string>();
-  for (const root of loadSettings().modelDirs) {
-    const files = walk(root);
-    for (const f of files) {
+  const out: Model[] = [], visti = new Set<string>(), quando = new Map<string, number>();
+  const s = loadSettings(), posti: { root: string; files: string[]; scelto?: string; da?: number }[] = s.modelDirs.map(root => ({ root, files: walk(root) }));
+  // Quelli scelti a mano dopo tutti gli altri. Se il disco è staccato il file manca: non si mostra, ma resta segnato per quando torna.
+  for (const x of s.modelFiles) if (fs.existsSync(x.path)) posti.push({ root: "", files: vicini(x.path), scelto: x.path, da: x.da });
+  for (const { root, files, scelto, da } of posti) {
+    for (const f of scelto ? [scelto] : files) {
       const b = path.basename(f);
-      if (/mmproj|^mtp-|dflash/i.test(b) || BOZZE.test(f) || /-0000[2-9]-of-|-000[1-9]\d-of-/.test(b)) continue;
-      const id = b.replace(/\.gguf$/i, "").replace(/-00001-of-\d+$/, "");
-      if (seen.has(id)) continue; seen.add(id);
+      if (ACCOMPAGNA.test(b) || BOZZE.test(f) || /-0000[2-9]-of-|-000[1-9]\d-of-/.test(b)) continue;
+      if (visti.has(f)) continue; visti.add(f); const id = nomeFile(f);
       const mm = files.find(x => path.dirname(x) === path.dirname(f) && /mmproj/i.test(path.basename(x)));
       const st = fs.statSync(f), m = ggufMeta(f, st.mtimeMs), arch = m["general.architecture"], moe = Number(m[arch + ".expert_count"]) > 0 || undefined; if (arch === "dflash" || arch === "clip") continue;
       const dir = path.dirname(f), bozza = moe ? undefined : files.find(x => path.dirname(x) === dir && /dflash/i.test(path.basename(x))) || files.find(x => path.dirname(x) === path.join(dir, "bozze"));
       const parts = files.filter(x => x !== f && path.dirname(x) === path.dirname(f) && /-\d{5}-of-\d{5}\.gguf$/i.test(x) && path.basename(x).startsWith(id + "-"));
       const want = +(/-of-(\d{5})\.gguf$/i.exec(f)?.[1] || 1); if (parts.length + 1 < want) continue; // download incompleto
-      const bytes = [f, ...parts].reduce((s, x) => s + fs.statSync(x).size, 0);
-      out.push({ id, name: id.replace(/-/g, " "), engine: "llama", path: f, sizeGB: +(bytes / 1e9).toFixed(1), mmproj: mm, bozza, ternario: m["general.file_type"] === 143 || undefined, engram: /^qwen4/i.test(String(arch)) || undefined, moe, own: root === DIRS.models || undefined, where: /[\\/]\.lmstudio[\\/]/i.test(f) ? "LM Studio" : undefined, arch, ctxTrain: m[arch + ".context_length"], vision: !!mm });
+      const bytes = [f, ...parts].reduce((s, x) => s + fs.statSync(x).size, 0); quando.set(f, da ?? st.mtimeMs); quando.set(f + "|peso", bytes);
+      out.push({ id, name: id.replace(/-/g, " "), engine: "llama", path: f, sizeGB: +(bytes / 1e9).toFixed(1), mmproj: mm, bozza, ternario: m["general.file_type"] === 143 || undefined, engram: /^qwen4/i.test(String(arch)) || undefined, moe, own: root === DIRS.models || undefined, aggiunto: scelto, where: /[\\/]\.lmstudio[\\/]/i.test(f) ? "LM Studio" : undefined, arch, ctxTrain: m[arch + ".context_length"], vision: !!mm });
     }
   }
   if (strataControl()) {
@@ -138,12 +168,12 @@ export function listModels(): Model[] {
         const c = JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")), a: string[] = c.args || [];
         const files = a.filter(x => /^[A-Za-z]:\\.*\.(gguf|strata)$/.test(x));
         if (!c.model_name || !files.length || !files.every(x => fs.existsSync(x))) continue;
-        const id = "strata:" + c.model_name; if (seen.has(id)) continue; seen.add(id);
+        const id = "strata:" + c.model_name; if (visti.has(id)) continue; visti.add(id);
         const i = a.findIndex(x => x === "--max-context" || x === "--max-ctx");
         const bytes = [...new Set(files)].reduce((s, x) => s + fs.statSync(x).size, 0);
         out.push({ id, name: c.model_name.replace(/-/g, " ") + " (Strata)", engine: "strata", path: path.join(dir, n), sizeGB: +(bytes / 1e9).toFixed(1), arch: c.arch, ctxTrain: i >= 0 ? +a[i + 1] : undefined, vision: false });
       } catch {}
     }
   }
-  return out;
+  return doppioni(out, quando);
 }

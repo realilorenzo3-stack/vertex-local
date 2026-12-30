@@ -26,7 +26,7 @@ Windows può avvisare che l'autore è sconosciuto, perché il programma non è a
 
 
 PER ANDARE PIÙ VELOCE
-Prima di caricare un modello chiudi giochi, programmi pesanti e le schede del browser che non usi: contano la memoria della scheda e la RAM libere.
+Prima di caricare un modello chiudi giochi, programmi pesanti e le schede del browser che non usi: contano la memoria della scheda e la RAM libere. Servono circa 5 GB di RAM liberi: con meno il modello funziona, ma può andare anche otto volte più piano, e Vertex te lo scrive nella chat. Per ricaricarlo dopo aver liberato memoria: Impostazioni, "Libera adesso", oppure /libera nel terminale.
 
 
 A CHE COSA FARE ATTENZIONE

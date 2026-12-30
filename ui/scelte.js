@@ -1,6 +1,6 @@
 // I comandi della casella, i menu, la tavolozza (Ctrl K) e i suggerimenti con / e @.
 import { $, S, api, avviso, chiudiMenu, conf, dialogo, el, icona, menu, prova } from "/base.js";
-import { CONFERME, RAGIONAMENTO, nomeCartella, num, quando } from "/parole.js";
+import { CONFERME, RAGIONAMENTO, conChiocciola, nomeCartella, num, quando, staNominando } from "/parole.js";
 import { apri, cambia, cresci, duplica, elimina, esporta, nuova, rinomina } from "/chat.js";
 import { pannello } from "/pannello.js";
 
@@ -47,9 +47,9 @@ function mostra(voci, da) {
 }
 function prendi() { const v = sug.voci[sug.i], da = sug.da; via(); if (v.f) { text.value = ""; cresci(); return v.f(); } const p = text.selectionStart, dopo = text.value.slice(p); text.value = text.value.slice(0, da) + v.testo + " " + dopo.replace(/^\s/, ""); const k = da + v.testo.length + 1; text.setSelectionRange(k, k); cresci(); text.dispatchEvent(new Event("input")); }
 let gs = 0; export async function suggerisci() {
-  const p = text.selectionStart, prima = text.value.slice(0, p), c = /^\/([\w-]*)$/.exec(text.value), f = /(?:^|\s)@([^\s@]*)$/.exec(prima), n = ++gs;
+  const p = text.selectionStart, prima = text.value.slice(0, p), c = /^\/([\w-]*)$/.exec(text.value), f = staNominando(prima), n = ++gs;
   if (c) { const q = c[1].toLowerCase(); return mostra([...S.comandi.map(x => ({ nome: "/" + x.id, nota: x.descrizione, destra: x.da === "progetto" ? "progetto" : x.da === "mio" ? "tuo" : "", icona: "matita", testo: "/" + x.id })), ...generali().map(g => ({ ...g, k: g.nome.toLowerCase() })), { nome: "Tutti i comandi", icona: "menu", f: tavolozza }].filter(v => (v.testo || v.nome).toLowerCase().replace("/", "").includes(q)).slice(0, 9), 0); }
-  if (f && conf().workspace) { const l = await api("GET", `files?ws=${encodeURIComponent(conf().workspace)}&q=${encodeURIComponent(f[1])}`).catch(() => []); if (n === gs) mostra(l.slice(0, 9).map(x => ({ nome: x.split("/").pop(), nota: x, icona: "file", testo: "@" + x })), p - f[1].length - 1); return; } via();
+  if (f && conf().workspace) { const l = await api("GET", `files?ws=${encodeURIComponent(conf().workspace)}&q=${encodeURIComponent(f.q)}`).catch(() => []); if (n === gs) mostra(l.slice(0, 9).map(x => ({ nome: x.split("/").pop(), nota: x, icona: "file", testo: conChiocciola(x) })), f.da); return; } via();
 }
 /** true se il tasto è stato usato dal menu dei suggerimenti. */
 export function tastoSuggerimenti(e) { if (!sug) return false; if (e.key === "ArrowDown" || e.key === "ArrowUp") { sug.i = (sug.i + (e.key === "ArrowDown" ? 1 : -1) + sug.voci.length) % sug.voci.length; [...sug.box.children].forEach((b, k) => b.classList.toggle("su", k === sug.i)); sug.box.children[sug.i].scrollIntoView({ block: "nearest" }); } else if (e.key === "Enter" || e.key === "Tab") prendi(); else if (e.key === "Escape") via(); else return false; e.preventDefault(); e.stopPropagation(); return true; }

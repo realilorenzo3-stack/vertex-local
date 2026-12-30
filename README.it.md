@@ -11,7 +11,7 @@ Vertex è la vetta di una montagna: si può sempre salire più in alto. Fino all
 | Memoria | 16 GB di RAM | 8 GB, meglio di più |
 | Spazio | 3 GB per il motore, più 7-24 GB per un modello | 7-24 GB per un modello |
 
-La pagina **Modelli** riconosce il computer e dice, prima di scaricare, quali modelli ci girano e quanto veloci. AMD e Intel non sono ancora supportate. Provato a fondo solo su una RTX 5060 da 8 GB; su Mac, con Qwen4 su un MacBook Air M2 da 8 GB (15 token/s).
+La pagina **Modelli** riconosce il computer e dice, prima di scaricare, quali modelli ci girano e quanto veloci. AMD e Intel non sono ancora supportate. Se hai già un modello in formato GGUF, nella stessa pagina premi **Aggiungi un modello dal PC** e scegli il file: Vertex lo usa da dove si trova, senza copiarlo. Se il modello legge le immagini, tieni accanto anche il suo file `mmproj`. Provato a fondo solo su una RTX 5060 da 8 GB; su Mac, con Qwen4 su un MacBook Air M2 da 8 GB (15 token/s).
 
 Due modi per averlo:
 - **il pacchetto** (`Vertex-…-windows.zip`, o `Vertex-…-mac.dmg` con l'app per Mac): si apre e si usa, non serve altro. Dentro ci sono le istruzioni per chi lo prova;
@@ -31,6 +31,7 @@ Dal terminale, nella cartella del progetto (su Mac `node bin/vertex.js` al posto
 | `.\vertex chat [cartella]` | interfaccia nel terminale. `--continua` riprende l'ultima chat |
 | `.\vertex -p "domanda"` | una risposta sola, per gli script. Legge anche ciò che arriva da un altro comando: `git diff \| .\vertex -p "scrivi il messaggio di commit"` |
 | `.\vertex modelli` | elenca i modelli trovati |
+| `.\vertex modelli aggiungi FILE` | usa un modello GGUF che hai già, senza copiarlo |
 | `.\vertex modelli scarica qwen4` | scarica un modello consigliato (senza nome: elenco) |
 | `.\vertex motore installa` | scarica il motore, ne verifica l'impronta e lo prepara |
 | `.\vertex controlla` | dice se il computer è adatto e scrive un resoconto da mandare se qualcosa non va, senza chat né dati personali |
@@ -92,8 +93,8 @@ Prima di usarli chiudi i programmi pesanti: servono quasi tutta la RAM e la sche
 - **Cartella**: il modello può leggere, cercare, modificare ed eseguire comandi in quella cartella. Se contiene un file `AGENTS.md`, le sue istruzioni entrano nella chat.
 - **Conferme**: per tutto, solo per i comandi, oppure mai. "Mai" significa che il modello esegue comandi sul computer senza chiedere: usalo solo in cartelle che puoi permetterti di perdere.
 - **Verifica**: un comando, per esempio `npm test`, che parte dopo ogni modifica. Se fallisce, l'errore torna al modello.
-- **Annulla le modifiche**: riporta i file a com'erano prima di quel messaggio, anche quelli cambiati da un comando. Non copre ciò che un comando fa fuori dalla cartella, né i progetti con più di 6.000 file.
-- **Web**: ricerca e lettura di pagine. Le ricerche vanno a DuckDuckGo. Se nella stessa chat c'è una cartella, è il modello a scegliere le pagine da aprire: una pagina malevola potrebbe convincerlo a mandare fuori pezzi dei tuoi file. Con file riservati lascia il web spento, com'è di serie.
+- **Annulla le modifiche**: riporta i file a com'erano prima di quel messaggio, anche quelli cambiati da un comando. Se nel frattempo un file lo hai cambiato tu, lo lascia com'è e te lo dice. Non copre ciò che un comando fa fuori dalla cartella, i file che git ignora e le cartelle `dist` e `build` cambiati da un comando, i file oltre 10 MB (5 MB se li cambia un comando), né i progetti con più di 6.000 file.
+- **Web**: ricerca e lettura di pagine. Le ricerche vanno a DuckDuckGo. Un testo malevolo può convincere il modello a mettere pezzi dei tuoi file dentro un indirizzo e ad aprirlo. Per questo, se nella chat ci sono file, documenti o connessioni, Vertex chiede conferma prima di aprire un indirizzo composto dal modello; quelli che scrivi tu, trovati da una ricerca o già letti si aprono senza chiedere. Con le conferme su "mai" non chiede nulla: con file riservati lascia il web spento, com'è di serie. I modelli "abliterated", senza filtri, obbediscono molto più facilmente anche agli ordini nascosti nei testi.
 - **Colonna a destra**: quanto contesto è occupato e da cosa, a strati. Cliccala per il dettaglio e per i file cambiati, riga per riga. Nel terminale: `/contesto` e `/modifiche`.
 - **Piano** (fra le conferme): il modello legge e propone, senza modificare nulla. Poi decidi tu se procedere. Nel terminale si cambia con Maiusc+Tab.
 - **`@file`** nel messaggio allega un file della cartella. **`/`** apre i comandi. **Ctrl+K** (⌘K su Mac) cerca chat e azioni.

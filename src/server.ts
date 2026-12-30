@@ -7,23 +7,25 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { sistema } from "./sistema/index.ts";
-import { DIRS, loadSettings, saveSettings } from "./config.ts";
+import { DIRS, impostazioniRotte, loadSettings, registra, saveSettings } from "./config.ts";
 import { findLlama, speeds } from "./engine.ts";
 import { conRitmo } from "./backends/llama.ts";
-import { catalogoQui, resoconto } from "./computer.ts";
+import { aggiungi, togli } from "./aggiunti.ts";
+import { catalogoQui, giudizioPc, resoconto } from "./computer.ts";
 import { cadute, dimenticaCadute, fermato } from "./backends/cadute.ts";
 import { reapOrphan } from "./backends/process.ts";
 import { lmsInstalled, startLms } from "./backends/remote.ts";
-import { completaMotore, downloadModel, installEngine, jobList, jobs, repoFiles } from "./downloads.ts";
-import { listModels } from "./models.ts";
+import { completaMotore, downloadModel, GUASTO, installEngine, jobList, jobs, mancanti, ORIGINE, repoFiles } from "./downloads.ts";
+import { listModels, nomeFile } from "./models.ts";
 import { catalogo, giudizioDi } from "./consigli.ts";
-import { store } from "./store.ts";
+import { archivioRotto, store } from "./store.ts";
 import { allModels, allowed, engine, modelFor, prepare, settle, turn, undo, type Call } from "./agent.ts";
 import { measure, metaOf, systemPrompt } from "./context.ts";
 import { extract, IMAGE } from "./docs.ts";
 import { agenti, comandi, eliminaAgente, eliminaComando, salvaAgente, salvaComando } from "./agenti.ts";
 import { attivi, chiudiMcp, mcpTools, pesoMcp, provaMcp, statoMcp } from "./mcp.ts";
 import { diff } from "./edit.ts";
+import { leggi, motivo, pieno } from "./testo.ts";
 import { projectFiles } from "./search.ts";
 import { existing, toolsOf, type Kit } from "./tools.ts";
 import { NOME } from "./nome.ts";
@@ -37,6 +39,8 @@ const STATIC: Record<string, string> = {
   ...Object.fromEntries([["testo", "hanken-grotesk"], ["codice", "jetbrains-mono"]].flatMap(([n, p]) => ["", "-ext"].map(x => [`/caratteri/${n}${x}.woff2`, path.join(NM, "@fontsource-variable", p, "files", `${p}-latin${x}-wght-normal.woff2`)]))),
   "/lib/marked.js": path.join(NM, "marked/lib/marked.esm.js"), "/lib/purify.js": path.join(NM, "dompurify/dist/purify.es.mjs"), "/lib/highlight.js": path.join(NM, "@highlightjs/cdn-assets/es/highlight.min.js"),
 };
+/** Conta il contenuto, non il nome: un file sbagliato si scoprirebbe solo quando il motore prova a leggerlo. */
+export const immagineVera = (b: Buffer): boolean => /^(\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8[79]a|BM|RIFF[\s\S]{4}WEBP)/.test(b.toString("latin1", 0, 12));
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp", ".woff2": "font/woff2" };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -71,7 +75,8 @@ const scelte = (b: any): any => ({ ...(typeof b.agent === "string" ? { agent: b.
 const isDir = (p: string) => { try { return path.isAbsolute(p) && fs.statSync(p).isDirectory(); } catch { return false; } };
 
 /** GB liberi sul disco dei modelli. */
-const libero = () => { try { const d = fs.statfsSync(DIRS.data); return Math.floor(d.bavail * d.bsize / 1e9); } catch { return 0; } };
+/** Ciò che l'utente deve sapere sui suoi dati. */
+const avvisi = () => [...(archivioRotto ? [`L'archivio delle chat era rovinato e non si apriva. L'ho messo da parte, senza cancellarlo, e ne ho iniziato uno nuovo: ${archivioRotto}`] : []), ...(impostazioniRotte() ? [`Il file delle impostazioni non si leggeva: sono tornate quelle iniziali. Quello di prima è qui: ${impostazioniRotte()}`] : [])];
 const HIDDEN = "••••";
 /** Le chiavi dei server non tornano mai all'interfaccia. */
 const nascosti = (o: Record<string, string> = {}) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v ? HIDDEN : ""]));
@@ -79,11 +84,11 @@ const masked = () => { const s = loadSettings(); return { ...s, mcp: Object.from
 
 async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, opts: { pipe?: boolean } = {}) {
   const send = (x: any, code = 200) => { s.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" }); s.end(JSON.stringify(x)); };
-  const json = async () => { try { return JSON.parse((await read(q, 20e6)).toString("utf8") || "{}"); } catch (e) { if (e instanceof Http) throw e; throw new Http(400, "JSON non valido"); } };
+  const json = async () => { try { const v = JSON.parse((await read(q, 20e6)).toString("utf8") || "{}"); return v && typeof v === "object" ? v : {}; } catch (e) { if (e instanceof Http) throw e; throw new Http(400, "JSON non valido"); } };
   const [, , a, id, sub] = url.pathname.split("/"), key = `${q.method} ${a}${id ? "/:id" : ""}${sub ? "/" + sub : ""}`;
   const chat = () => store.chat(id) || (() => { throw new Http(404, "chat inesistente"); })();
   switch (key) {
-    case "GET state": { const { pc, catalogo } = await catalogoQui(url.searchParams.has("fresh") ? 20 : 600), giu = cadute(), v = speeds(); return send({ app: "vertex", name: NOME, version: VERSION, agents: agenti().length, engine: { state: engine.state, model: engine.model?.id || "", ctx: engine.ctx, label: engine.label || findLlama()?.label || "" }, models: (await allModels(url.searchParams.has("fresh"))).map(m => { const { path: _p, mmproj: _m, bozza: _b, weights: _w, ...x } = m; return { ...x, adatto: giudizioDi(m), qui: v[m.id]?.write ? Math.round(v[m.id].write) : undefined, riserva: giu[m.id] && fermato(m.id, giu[m.id].motore) ? true : undefined }; }), pc, ritmo: conRitmo(), calore: engine.state === "pronto" ? await sistema.calore() : 0, settings: masked(), jobs: jobList(), catalog: catalogo, engineReady: !!findLlama(), lmstudio: lmsInstalled() }); }
+    case "GET state": { const { pc, catalogo } = await catalogoQui(url.searchParams.has("fresh") ? 20 : 600), giu = cadute(), v = speeds(); return send({ app: "vertex", name: NOME, version: VERSION, agents: agenti().length, engine: { state: engine.state, model: engine.model?.id || "", ctx: engine.ctx, label: engine.label || findLlama()?.label || "" }, models: await Promise.all((await allModels(url.searchParams.has("fresh"))).map(async m => { const { path: _p, mmproj: _m, bozza: _b, weights: _w, ...x } = m; return { ...x, adatto: giudizioDi(m) ?? await giudizioPc(m).catch(() => undefined), qui: v[m.id]?.write ? Math.round(v[m.id].write) : undefined, riserva: giu[m.id] && fermato(m.id, giu[m.id].motore) ? true : undefined }; })), assenti: loadSettings().modelFiles.filter(x => !fs.existsSync(x.path)).map(x => x.path), pc, ritmo: conRitmo(), calore: engine.state === "pronto" ? await sistema.calore() : 0, settings: masked(), avvisi: avvisi(), jobs: jobList(), catalog: catalogo, engineReady: !!findLlama() && !mancanti().length, guasto: mancanti().length ? GUASTO(mancanti()) : "", lmstudio: lmsInstalled() }); }
     // Copia Vertex e non la pagina: Safari lo vieta quando fra il clic e la copia passa del tempo.
     case "POST report": { const text = await resoconto(VERSION); await sistema.appunti(text); return send({ text }); }
     case "POST retry": { const b = await json(); dimenticaCadute(String(b.id || "")); return send({ ok: true }); }
@@ -93,8 +98,8 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     }
     case "POST warm": { const b = await json(); later(sig => prepare(typeof b.chat === "string" ? b.chat : undefined, b.draft && (!b.draft.workspace || isDir(b.draft.workspace)) ? b.draft : {}, Array.isArray(b.docs) ? b.docs : [], sig)); return send({ ok: true }); }
     // Modelli e motore
-    case "POST install": { const j = installEngine(); j.catch(() => {}); return send({ ok: true }); }
-    case "POST download": { const b = await json(), c = catalogo().find(x => x.id === b.id); if (!c && !(typeof b.repo === "string" && Array.isArray(b.files) && b.files.length && b.files.every((f: any) => typeof f === "string"))) throw new Http(400, "modello non valido"); if (!findLlama()) installEngine().catch(() => {}); await downloadModel(c?.repo || b.repo, c?.files || b.files, c?.name || path.basename(b.files[0], ".gguf"), c?.bozza); return send({ jobs: jobList() }); }
+    case "POST install": { if (mancanti().length) { hush(); await engine.exclusive(() => engine.unload()); } const j = installEngine(); j.catch(() => {}); return send({ ok: true }); }
+    case "POST download": { const b = await json(), c = catalogo().find(x => x.id === b.id); if (!c && !(typeof b.repo === "string" && Array.isArray(b.files) && b.files.length && b.files.every((f: any) => typeof f === "string"))) throw new Http(400, "modello non valido"); if (!findLlama()) installEngine().catch(() => {}); await downloadModel(c?.repo || b.repo, c?.files || b.files, c?.name || path.basename(b.files[0], ".gguf"), c?.bozza, c?.rev); return send({ jobs: jobList() }); }
     case "POST cancel": { const b = await json(); jobs.get(b.id)?.ac.abort(); return send({ ok: true }); }
     // Diagnosi: il computer, e quanto va veloce davvero
     case "GET prova": return send({ prova });
@@ -127,10 +132,20 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     case "GET repo": return send(await repoFiles(url.searchParams.get("name") || ""));
     case "POST remove": {
       const b = await json(), m = listModels().find(x => x.id === b.id); if (!m?.own) throw new Http(400, "Si possono eliminare solo i modelli scaricati da Vertex."); hush();
-      await engine.exclusive(async () => { if (engine.model?.id === m.id) await engine.unload(); const dir = path.dirname(m.path), keep = listModels().some(x => x.id !== m.id && path.dirname(x.path) === dir); for (const f of fs.readdirSync(dir)) if (f.startsWith(m.id) || (!keep && /^mmproj.*\.gguf$|dflash.*\.gguf$/i.test(f))) fs.rmSync(path.join(dir, f), { force: true }); if (!keep && dir !== DIRS.models) fs.rmSync(path.join(dir, "bozze"), { recursive: true, force: true }); if (!fs.readdirSync(dir).length && dir !== DIRS.models) fs.rmdirSync(dir); }); return send({ ok: true });
+      await engine.exclusive(async () => { if (engine.model?.id === m.id) await engine.unload(); const dir = path.dirname(m.path), keep = listModels().some(x => x.id !== m.id && path.dirname(x.path) === dir);
+        // Solo i file di questo modello: "Qwen" è anche l'inizio di "Qwen-Coder", che va lasciato.
+        const suo = new RegExp("^" + nomeFile(m.path).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(-\\d{5}-of-\\d{5})?\\.gguf(\\.part(\\.sha)?)?$", "i"); for (const f of fs.readdirSync(dir)) if (suo.test(f) || (!keep && /mmproj.*\.gguf$|dflash.*\.gguf$/i.test(f)) || (!keep && f === ORIGINE)) fs.rmSync(path.join(dir, f), { force: true }); if (!keep && dir !== DIRS.models) fs.rmSync(path.join(dir, "bozze"), { recursive: true, force: true }); if (!fs.readdirSync(dir).length && dir !== DIRS.models) fs.rmdirSync(dir); }); return send({ ok: true });
+    }
+    // Un modello che c'è già sul computer: si sceglie il file, si controlla e si usa da dove sta. Senza percorso si apre la finestra di scelta.
+    case "POST models": {
+      const b = await json(), f = typeof b.path === "string" && b.path ? b.path : await sistema.modello(); if (!f) return send({}); let r; try { r = aggiungi(f); } catch (e) { throw new Http(422, (e as Error).message); } await allModels(true); return send({ id: r.model.id, name: r.model.name, vision: r.model.vision, gia: r.gia, avviso: r.avviso });
+    }
+    case "DELETE models": {
+      const b = await json(), m = listModels().find(x => x.aggiunto && x.aggiunto === b.path); if (m && running.size && engine.model?.id === m.id) throw new Http(409, "Questo modello sta rispondendo: fermalo, oppure aspetta che finisca."); if (!togli(String(b.path || ""))) throw new Http(404, "Questo modello non è fra quelli aggiunti.");
+      hush(); if (m) await engine.exclusive(async () => { if (engine.model?.id === m.id) await engine.unload(); }); await allModels(true); return send({ ok: true });
     }
     case "POST lmstudio": await startLms(); await allModels(true); return send({ ok: true });
-    case "POST unload": hush(); await engine.exclusive(() => engine.unload()); return send({ ok: true });
+    case "POST unload": if (running.size) throw new Http(409, "C'è una risposta in corso: fermala, oppure aspetta che finisca."); hush(); await engine.exclusive(() => engine.unload()); return send({ ok: true });
     case "GET chats": { const t = url.searchParams.get("q")?.trim(); return send(t ? store.search(t) : store.chats()); }
     case "POST chats": { const b = await json(); if (b.workspace && !isDir(b.workspace)) throw new Http(400, "La cartella non esiste."); return send(store.createChat({ model: b.model || loadSettings().model, effort: b.effort || loadSettings().effort, workspace: b.workspace || "", web: b.web ? 1 : 0, auto: [1, 2, 3].includes(Number(b.auto)) ? Number(b.auto) : 0, verify: typeof b.verify === "string" ? b.verify.trim().slice(0, 400) : "", ...scelte(b) })); }
     case "GET chats/:id": {
@@ -155,7 +170,7 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     }
     case "POST chats/:id/files": {
       chat(); const name = path.basename(url.searchParams.get("name") || "file").slice(0, 150).replace(/[<>"]/g, "_"), buf = await read(q, 100e6);
-      if (IMAGE.test(name)) { const f = crypto.randomBytes(12).toString("hex") + path.extname(name).toLowerCase(); fs.writeFileSync(path.join(DIRS.files, f), buf); store.addDoc({ chat: id, name, kind: "img", text: "", path: f, tokens: 0, pages: 0 }); return send({ image: f, name }); }
+      if (IMAGE.test(name)) { if (!immagineVera(buf)) throw new Http(422, `${name}: non è un'immagine leggibile (PNG, JPEG, WebP, GIF o BMP)`); const f = crypto.randomBytes(12).toString("hex") + path.extname(name).toLowerCase(); fs.writeFileSync(path.join(DIRS.files, f), buf); store.addDoc({ chat: id, name, kind: "img", text: "", path: f, tokens: 0, pages: 0 }); return send({ image: f, name }); }
       let r; try { r = await extract(name, buf); } catch (e) { throw new Http(422, `${name}: ${(e as Error).message}`); }
       const d = store.addDoc({ chat: id, name, kind: r.kind, text: r.text, path: "", tokens: 0, pages: r.pages }); return send({ id: d.id, name, pages: r.pages, chars: r.text.length });
     }
@@ -172,8 +187,8 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     }
     // Che cosa è cambiato nei file da un messaggio in poi, o in tutta la chat.
     case "GET chats/:id/diff": {
-      chat(); const first = new Map<string, { path: string; root: string; before: Uint8Array | null }>(); for (const s of store.snaps(id, Number(url.searchParams.get("turn")) || 0)) { const k = path.join(s.root, s.path); if (!first.has(k)) first.set(k, s); }
-      return send([...first].slice(0, 200).map(([full, s]) => { let now: string | null = null; try { now = fs.readFileSync(full, "utf8"); } catch {} const old = s.before ? Buffer.from(s.before).toString("utf8") : "", r = diff(old, now ?? ""); return { path: s.path, state: s.before === null ? "nuovo" : now === null ? "eliminato" : "modificato", add: r.filter(x => x.t === "+").length, del: r.filter(x => x.t === "-").length, rows: r.slice(0, 600), more: Math.max(0, r.length - 600) }; }).filter(x => x.rows.length));
+      chat(); const first = new Map<string, { path: string; root: string; before: Uint8Array | null; after: string }>(), testo = (b: Uint8Array | null) => b ? leggi(Buffer.from(b))?.testo ?? "(file binario)" : ""; for (const s of store.snaps(id, Number(url.searchParams.get("turn")) || 0)) { const k = path.join(s.root, s.path); if (!first.has(k)) first.set(k, s); }
+      return send([...first].slice(0, 200).map(([full, s]) => { let now: Buffer | null = null; try { now = fs.readFileSync(full); } catch {} if (s.after === "-") return { path: s.path, state: "troppo grande per tenerne una copia: non si annulla", add: 0, del: 0, rows: [{ t: "…", n: 0, x: "" }], more: 0 }; const r = diff(testo(s.before), testo(now)); return { path: s.path, state: s.before === null ? "nuovo" : now === null ? "eliminato" : "modificato", add: r.filter(x => x.t === "+").length, del: r.filter(x => x.t === "-").length, rows: r.slice(0, 600), more: Math.max(0, r.length - 600) }; }).filter(x => x.rows.length));
     }
     case "POST chats/:id/stop": running.get(id)?.ac.abort(); return send({ ok: true });
     case "GET chats/:id/live": { const l = running.get(id); if (!l) throw new Http(404, "nessuna risposta in corso"); return follow(l, s); }
@@ -184,9 +199,9 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
       chat(); const b = await json(); if (typeof b.text !== "string" || (!b.text.trim() && !b.docs?.length && !b.images?.length)) throw new Http(400, "Scrivi un messaggio.");
       if (running.has(id)) throw new Http(409, "Questa chat sta già rispondendo.");
       const ac = new AbortController(), l: Live = { ac, events: [], subs: new Set() }, busy = running.size > 0; hush(); running.set(id, l); follow(l, s); const emit = (e: any) => push(l, e);
-      const approve = (c: Call) => new Promise<boolean>(ok => { const k = crypto.randomBytes(8).toString("hex"), done = (v: boolean) => { waiting.delete(k); ac.signal.removeEventListener("abort", no); ok(v); }, no = () => done(false); waiting.set(k, (v: any) => { if (v === "sempre") { const c2 = store.chat(id)!; store.updateChat(id, { allow: JSON.stringify([...new Set([...allowed(c2), c.rule || String(c.args.command)])].slice(-50)) }); } done(!!v); }); ac.signal.addEventListener("abort", no); emit({ t: "conferma", key: k, id: c.id, name: c.name, args: c.args, ext: c.ext, rule: c.rule }); });
+      const approve = (c: Call) => new Promise<boolean>(ok => { const k = crypto.randomBytes(8).toString("hex"), done = (v: boolean) => { waiting.delete(k); ac.signal.removeEventListener("abort", no); ok(v); }, no = () => done(false); waiting.set(k, (v: any) => { if (v === "sempre") { const c2 = store.chat(id)!; store.updateChat(id, { allow: JSON.stringify([...new Set([...allowed(c2), c.rule || String(c.args.command)])].slice(-50)) }); } done(!!v); }); ac.signal.addEventListener("abort", no); emit({ t: "conferma", key: k, id: c.id, name: c.name, args: c.args, ext: c.ext, rule: c.rule, web: c.web }); });
       try { if (busy) emit({ t: "stato", x: "In attesa di un'altra chat" }); else if (engine.state === "caricamento") emit({ t: "stato", x: "Carico il modello" }); await engine.exclusive(async () => { ac.signal.throwIfAborted(); await turn(id, { text: b.text, docs: b.docs, images: b.images, from: Number(b.from) || undefined }, emit, approve, ac.signal); }); }
-      catch (e) { emit({ t: "errore", x: ac.signal.aborted ? "Interrotto" : (e as Error).message }); } finally { running.delete(id); for (const x of l.subs) x.end(); if (!ac.signal.aborted) later(sig => settle(id, sig)); } return;
+      catch (e) { if (pieno(e)) engine.trim(); emit({ t: "errore", x: ac.signal.aborted ? "Interrotto" : motivo(e) }); } finally { running.delete(id); for (const x of l.subs) x.end(); if (!ac.signal.aborted) later(sig => settle(id, sig)); } return;
     }
   }
   throw new Http(404, "non trovato");
@@ -221,16 +236,16 @@ const handler = (port: number) => async (q: http.IncomingMessage, s: http.Server
     const f = url.pathname.startsWith("/files/") ? path.join(DIRS.files, path.basename(url.pathname)) : STATIC[url.pathname]; if (!f || !fs.existsSync(f)) throw new Http(404, "non trovato");
     s.writeHead(200, { "content-type": (TYPES[path.extname(f)] || "application/octet-stream") + (/\.(html|m?js|css)$/.test(f) ? "; charset=utf-8" : ""), "content-security-policy": CSP, "cache-control": f.endsWith(".woff2") ? "max-age=604800" : "no-cache" });
     if (url.pathname === "/") return void s.end(fs.readFileSync(f, "utf8").replaceAll("{{NOME}}", NOME).replaceAll("{{TEMA}}", loadSettings().tema)); fs.createReadStream(f).pipe(s);
-  } catch (e) { if (s.headersSent) return void s.end(); s.writeHead(e instanceof Http ? e.code : 500, { "content-type": "application/json" }); s.end(JSON.stringify({ error: (e as Error).message })); }
+  } catch (e) { if (s.headersSent) return void s.end(); s.writeHead(e instanceof Http ? e.code : 500, { "content-type": "application/json" }); if (pieno(e)) engine.trim(); s.end(JSON.stringify({ error: motivo(e) })); }
 };
 
 let ready = false, closing: Promise<void> | undefined;
 /** Chiude tutto: ferma le risposte, salva la memoria della chat e libera la scheda. */
-export const close = () => closing ??= (async () => { hush(); chiudiMcp(); for (const a of running.values()) a.ac.abort(); setTimeout(() => { engine.killNow(); process.exit(0); }, 20000).unref(); await engine.exclusive(() => engine.unload()).catch(() => {}); })();
+export const close = () => closing ??= (async () => { hush(); chiudiMcp(); for (const a of running.values()) a.ac.abort(); setTimeout(() => { engine.killNow(); process.exit(0); }, 20000).unref(); await engine.exclusive(() => engine.unload()).catch(() => {}); store.svuotaRegistro(); })();
 function start() {
   if (ready) return; ready = true; reapOrphan();
   // Dopo un aggiornamento il pacchetto può avere un motore più recente di quello installato.
-  try { completaMotore(); } catch (e) { fs.appendFileSync(path.join(DIRS.logs, "vertex.log"), new Date().toISOString() + " motore del pacchetto: " + (e as Error).message + "\n"); }
+  try { completaMotore(); } catch (e) { registra("motore del pacchetto: " + (e as Error).message); }
   const bye = () => close().then(() => process.exit(0)); for (const x of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(x, bye); process.on("exit", () => engine.killNow());
 }
 const listen = (srv: http.Server, where: number | string) => new Promise<http.Server>((ok, no) => { srv.once("error", no); srv.listen(...(typeof where === "number" ? [where, "127.0.0.1"] : [where]) as [any], () => { srv.off("error", no); ok(srv); }); });
@@ -238,7 +253,8 @@ const listen = (srv: http.Server, where: number | string) => new Promise<http.Se
 export async function servePipe(): Promise<http.Server> {
   const srv = http.createServer(handler(0)); srv.keepAliveTimeout = 1000; const s = await listen(srv, PIPE); if (process.platform !== "win32") fs.chmodSync(PIPE, 0o600); start(); return s;
 }
-export async function serve(port: number): Promise<http.Server> { const s = await listen(http.createServer(handler(port)), port); start(); return s; }
+/** Node chiude dopo 5 secondi le connessioni ferme: un programma che ne riusa una proprio in quel momento perde la richiesta. Con 75 le chiude sempre prima lui. */
+export async function serve(port: number): Promise<http.Server> { const srv = http.createServer(handler(port)); srv.keepAliveTimeout = 75_000; const s = await listen(srv, port); start(); return s; }
 export const PORT = Number(process.env.VERTEX_PORT) || 47800;
 let open: Promise<string> | undefined;
 /** Apre l'interfaccia per il browser, se non è già aperta. */

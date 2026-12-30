@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
+import { leggi } from "./testo.ts";
 import "./sistema/index.ts"; // su Windows impedisce che parta un git.exe messo dentro il progetto
 
 const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "__pycache__", ".venv", "venv", ".next", "target", ".idea", ".vs", "coverage"]);
@@ -30,8 +31,8 @@ export function search(root: string, src: string, glob?: string, max = 120): str
   const out: string[] = []; let more = 0;
   for (const f of projectFiles(root)) {
     if (!globOk(f, glob)) continue; let b: Buffer; try { const p = path.join(root, f); if (fs.statSync(p).size > 3e6) continue; b = fs.readFileSync(p); } catch { continue; }
-    if (b.subarray(0, 4000).includes(0)) continue; let here = 0;
-    b.toString("utf8").split("\n").forEach((l, i) => { if (l.length < 4000 && re.test(l)) { if (out.length < max && here < 20) { out.push(`${f}:${i + 1}: ${l.trim().slice(0, 220)}`); here++; } else more++; } });
+    const t = leggi(b)?.testo; if (t === undefined) continue; let here = 0;
+    t.split("\n").forEach((l, i) => { if (l.length < 4000 && re.test(l)) { if (out.length < max && here < 20) { out.push(`${f}:${i + 1}: ${l.trim().slice(0, 220)}`); here++; } else more++; } });
   }
   if (more) out.push(`[altri ${more} risultati: restringi la ricerca]`); return out;
 }

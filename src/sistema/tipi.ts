@@ -15,6 +15,7 @@ export interface Sistema {
   versione: string;                                 // versione del sistema, per il resoconto
   motore: { files: [string, string][]; byte: number }; // llama.cpp ufficiale: file e impronte
   librerie: string[];                               // file che il motore di Vertex prende da quello ufficiale, invece di averne una copia
+  pezzi: string[];                                  // senza uno di questi file il motore ufficiale non parte, o non usa la scheda
   lms: string;                                      // comando di LM Studio
   python: string;                                   // comando di Python, per il controllo di sintassi
   gruppo: boolean;                                  // i processi si avviano in un gruppo proprio, per poterli chiudere tutti insieme
@@ -27,6 +28,7 @@ export interface Sistema {
   chiudi(pid: number): void;                        // ferma un processo e i suoi figli
   attivo(pid: number, exe: string): boolean;        // quel processo è ancora quel programma?
   cartella(): Promise<string>;                      // finestra di scelta di una cartella, "" se si annulla
+  modello(): Promise<string>;                       // finestra di scelta del file di un modello, "" se si annulla
   appunti(testo: string): Promise<void>;            // copia negli appunti
   apri(url: string): void;                          // apre il browser
   estrai(file: string, dove: string): boolean;

@@ -18,5 +18,5 @@ export function segnaCaduta(modello: string, motore: string, conta = true, esito
 }
 /** Quel motore va lasciato da parte per quel modello? Con una versione nuova del motore si riprova. */
 export const fermato = (modello: string, motore: string, ora = Date.now()) => { const x = cadute()[modello]; return !!x && x.motore === motore && x.volte >= 2 && ora - x.quando < GIORNO; };
-/** Con "motore" si cancella solo se le cadute erano sue: il motore di riserva che lavora bene non dice nulla su quello di Vertex. */
+/** Si chiama quando il motore si spegne in ordine, o dopo dieci risposte riuscite. Con "motore" si cancella solo se le cadute erano sue: il motore di riserva che lavora bene non dice nulla su quello di Vertex. */
 export function dimenticaCadute(modello: string, motore?: string) { const c = cadute(); if (c[modello] && (!motore || c[modello].motore === motore)) { delete c[modello]; salva(c); } }

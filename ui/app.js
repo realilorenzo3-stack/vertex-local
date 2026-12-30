@@ -1,5 +1,5 @@
 // Avvio. Questo file non importa nulla: se in memoria c'è ancora una versione vecchia, deve comunque riuscire a dirlo.
-const VERSIONE = "0.8.2";
+const VERSIONE = "0.8.3";
 const fermo = (titolo, testo) => { document.title = titolo; document.body.replaceChildren(Object.assign(document.createElement("div"), { className: "fermo" })); const d = document.body.firstChild, h = document.createElement("h1"), p = document.createElement("p"); h.textContent = titolo; p.textContent = testo; d.append(h, p); };
 try {
   const s = await fetch("/api/state").then(r => r.json());

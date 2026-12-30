@@ -15,6 +15,7 @@ export interface Backend {
   ctx: number;                                  // finestra reale
   caps: Caps;
   piano?: string;                               // che cosa sta in memoria, per la diagnosi
+  lento?: string;                               // perché qui sarà più lento del solito, da dire all'utente
   modelName?: string;                           // nome da mettere nella richiesta, se il server lo pretende
   thinking?: Record<Effort, object>;            // opzioni di ragionamento provate sul modello all'avvio
   alive(): boolean;

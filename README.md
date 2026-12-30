@@ -26,7 +26,7 @@ AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each
 1. Right click the zip, **Extract all**.
 2. Open `vertex.cmd`. The programs are not signed yet, so Windows may warn you: **More info**, then **Run anyway**. Some new PCs have Smart App Control, which blocks unsigned programs without offering a choice.
 3. The browser opens. On the page **Modelli** (models), check that your PC is marked **Adatto** (suitable) and press **Scarica** (download) next to the recommended model. The engine comes with it.
-4. Press **Nuova chat** (new chat) and write. The first message waits 15 to 30 seconds while the model loads.
+4. Press **Nuova chat** (new chat) and write. The first message waits 15 to 30 seconds while the model loads. Close heavy programs before that: a model wants about 5 GB of free RAM, and with less it can be up to eight times slower.
 
 Keep the black window open: that is the program.
 
@@ -52,7 +52,7 @@ Against llama.cpp b13718 with the same files and settings, on that PC, Vertex wr
 Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit in memory: Nemotron 3.5 Bolt 74B at 12–16 tokens per second, Qwen3.8 Flash-Next at 4–7.
 
 ## What it does
-- **Works on a folder**: reads, searches, edits and runs commands. It asks first, shows every changed line, and can undo.
+- **Works on a folder**: reads, searches, edits and runs commands. It asks first, shows every changed line, and can undo. Undo skips files over 10 MB and, when a command made the change, files ignored by git and the `dist` and `build` folders.
 - **Keeps the context small**: instructions and tools take 375 tokens with Qwen4 and 941 with Inkling when a project is open, about 40 in a plain chat. When the window fills, it condenses it while you read.
 - **Reads** PDF, Word, Excel, PowerPoint, code and images.
 - **Browser or terminal**: `vertex.cmd` or `terminale.cmd`, with the same chats and the same model in memory.
@@ -61,7 +61,8 @@ Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit
 ## Before you use it
 - The models are heavily compressed and make mistakes. Check what matters.
 - If you give Vertex a folder, it can change files and run commands with your permissions. Read what you approve.
-- If you turn on the web in a chat that also has a folder, the model picks the pages it opens. A malicious page could try to talk it into sending out pieces of your files. Keep the web off when the files are confidential. It is off by default.
+- A document, a file or a page can hide orders for the model, such as putting pieces of your files into an address and opening it. When a chat has files, documents or connections, Vertex asks before opening any address the model made up itself, and warns you when a text looks like it is giving orders. This lowers the risk, it does not remove it: keep the web off when the files are confidential. It is off by default.
+- "Abliterated" models, with their refusals removed, also obey hidden orders far more easily: in our tests one followed 12 out of 12, while Qwen4 35B followed none of 20. Keep confirmations on with them.
 - Chats and documents are not sent anywhere else. Vertex goes online to download the engine and the models (GitHub, Hugging Face), to search the web if you turn that on (DuckDuckGo), and for the connections you add. No account, no telemetry.
 
 ## If something goes wrong

@@ -26,6 +26,18 @@ export function esitoBreve(n, x = "", err) {
   if (err) return x.replace(/^Errore: /, "").split("\n")[0].slice(0, 200); const r = x.trim() ? x.trim().split("\n").length : 0;
   if (n === "read" || n === "web_read" || n === "recall") return `${num(r)} ${r === 1 ? "riga" : "righe"}`; if (n === "list") return `${num(r)} ${r === 1 ? "voce" : "voci"}`; if (n === "search" || n === "web_search") return /^(nessun|\(nessun)/i.test(x.trim()) ? "nessun risultato" : `${num(r)} ${r === 1 ? "risultato" : "risultati"}`; if (n === "explore" || n === "delegate") return "concluso"; if (n === "run") return "riuscito"; return "";
 }
+/** I file nominati con @ in un messaggio. Se il nome ha degli spazi va fra virgolette: @"verbale di marzo.docx". */
+export const nominati = t => [...t.matchAll(/(?:^|\s)@(?:"([^"\n]+)"|([^\s@"]+))/g)].map(m => m[1] || m[2].replace(/[.,;:!?)]+$/, "")).filter(Boolean);
+export const conChiocciola = f => /\s/.test(f) ? `@"${f}"` : "@" + f;
+/** Il nome che si sta scrivendo dopo la chiocciola, con il punto in cui comincia. */
+export const staNominando = t => { const m = /(?:^|\s)(@(?:"([^"\n]*)|([^\s@"]*)))$/.exec(t); return m && { q: m[2] ?? m[3] ?? "", da: t.length - m[1].length }; };
+/** La parte per le immagini sta di solito nella stessa cartella del modello. In un repository con più modelli, quella di un altro non andrebbe bene. */
+export function visionePer(f, tutti) {
+  const dir = p => p.split("/").slice(0, -1).join("/"), voto = p => /(^|[-_.])F16/i.test(p) ? 2 : /BF16/i.test(p) ? 1 : 0, mm = tutti.filter(x => /mmproj/i.test(x.path)).sort((a, b) => voto(b.path) - voto(a.path));
+  for (let d = dir(f.path); ; d = dir(d)) { const x = mm.find(y => dir(y.path) === d); if (x) return x; if (!d) break; } return new Set(mm.map(x => dir(x.path))).size === 1 ? mm[0] : undefined;
+}
+/** File che da soli non fanno niente: accompagnano un modello (immagini, bozze DFlash e DSpark) o sono serviti a comprimerlo. */
+export const accompagna = f => /mmproj|imatrix|^mtp-|dflash|dspark/i.test(f.split("/").pop());
 export const nomeCartella = p => p ? p.split(/[\\/]/).filter(Boolean).pop() || p : "";
 /** Tempo in parole brevi. */
 export const durata = ms => ms < 9950 ? (ms / 1000).toFixed(1).replace(".", ",") + " s" : ms < 6e4 ? Math.round(ms / 1000) + " s" : `${Math.floor(ms / 6e4)} min ${Math.round(ms % 6e4 / 1000)} s`;

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { motivo } from "./testo.ts";
 import { DIRS } from "./config.ts";
 import { sistema } from "./sistema/index.ts";
 import { catalogo, MEMORIA, type Bozza } from "./consigli.ts";
@@ -11,13 +12,18 @@ import { catalogo, MEMORIA, type Bozza } from "./consigli.ts";
 // Versione provata di llama.cpp, con le impronte dei file ufficiali.
 export const BUILD = { v: "b13718", files: sistema.motore.files };
 
-const folder = (repo: string) => path.join(DIRS.models, repo.split("/")[1].replace(/-GGUF$/i, ""));
+// Due autori possono pubblicare un repository con lo stesso nome: il primo che si scarica prende la cartella, l'altro una con il proprio nome accanto. Altrimenti i file dell'uno passerebbero per quelli dell'altro.
+export const ORIGINE = "origine.txt";
+const origine = (d: string) => { try { return fs.readFileSync(path.join(d, ORIGINE), "utf8").trim() || undefined; } catch { return undefined; } };
+/** Fino alla 0.8.2 le cartelle non dicevano di chi erano. Se ci sono già dei modelli, sono del catalogo o di qualcuno che non si sa: chi arriva adesso non ci mette i suoi. */
+const senzaNome = (d: string) => { try { if (!fs.readdirSync(d).some(x => /\.gguf$/i.test(x))) return undefined; } catch { return undefined; } return catalogo().find(c => c.repo.split("/")[1].replace(/-GGUF$/i, "") === path.basename(d))?.repo || "?"; };
+export const cartellaDi = (repo: string) => { const [autore, nome] = repo.split("/"), d = path.join(DIRS.models, nome.replace(/-GGUF$/i, "")), di = origine(d) ?? senzaNome(d); return di && di !== repo ? `${d} (${autore})` : d; };
 /** I DFlash si riconoscono dal nome; gli altri sono modelli normali, e senza una cartella a parte finirebbero nell'elenco. */
-const bozzaAt = (repo: string, b: Bozza) => path.join(folder(repo), /dflash/i.test(b.file) ? "" : "bozze", path.basename(b.file));
-/** Stato dei modelli da mostrare: pronti (anche se li ha scaricati un altro programma), incompleti o da scaricare. "presi": GB già sul disco di un download a metà. */
+const bozzaAt = (repo: string, b: Bozza) => path.join(cartellaDi(repo), /dflash/i.test(b.file) ? "" : "bozze", path.basename(b.file));
+/** Stato dei modelli da mostrare: pronti (anche se li ha scaricati un altro programma, ma non se è il file omonimo di un altro autore), incompleti o da scaricare. "presi": GB già sul disco di un download a metà. */
 export function catalogState(have: { path: string }[], nostro = true, gb = MEMORIA) {
-  return catalogo(gb, nostro).map(c => { const f = path.basename(c.files[0]), at = have.find(m => path.basename(m.path) === f), miss = at && path.dirname(at.path) === folder(c.repo) ? [...c.files.map(x => path.join(folder(c.repo), path.basename(x))), ...(c.bozza ? [bozzaAt(c.repo, c.bozza)] : [])].filter(x => !fs.existsSync(x)) : []; const peso = (f: string) => { for (const p of [f, f + ".part"]) try { return fs.statSync(p).size; } catch {} return 0; };
-    return { ...c, state: !at ? "assente" : miss.length ? "incompleto" : "pronto", presi: at && !miss.length ? c.gb : c.files.reduce((s, x) => s + peso(path.join(folder(c.repo), path.basename(x))), 0) / 1e9 }; });
+  return catalogo(gb, nostro).map(c => { const f = path.basename(c.files[0]), uguali = have.filter(m => path.basename(m.path) === f && [undefined, c.repo].includes(origine(path.dirname(m.path)))), at = uguali.find(m => path.dirname(m.path) === cartellaDi(c.repo)) || uguali[0], miss = at && path.dirname(at.path) === cartellaDi(c.repo) ? [...c.files.map(x => path.join(cartellaDi(c.repo), path.basename(x))), ...(c.bozza ? [bozzaAt(c.repo, c.bozza)] : [])].filter(x => !fs.existsSync(x)) : []; const peso = (f: string) => { for (const p of [f, f + ".part"]) try { return fs.statSync(p).size; } catch {} return 0; };
+    return { ...c, state: !at ? "assente" : miss.length ? "incompleto" : "pronto", presi: at && !miss.length ? c.gb : c.files.reduce((s, x) => s + peso(path.join(cartellaDi(c.repo), path.basename(x))), 0) / 1e9 }; });
 }
 export interface Job { id: string; name: string; done: number; total: number; state: "scarico" | "verifico" | "fatto" | "errore" | "fermo"; error?: string }
 export const jobs = new Map<string, Job & { ac: AbortController }>();
@@ -34,6 +40,8 @@ const richiesta = (url: string, headers: Record<string, string>, signal: AbortSi
 export async function fetchFile(url: string, dest: string, sha: string | undefined, onBytes: (n: number) => void, signal?: AbortSignal, onCheck?: () => void, muta = 60000) {
   const part = dest + ".part"; fs.mkdirSync(path.dirname(dest), { recursive: true });
   if (fs.existsSync(dest)) { onBytes(fs.statSync(dest).size); return; }
+  // Se nel frattempo l'autore ha sostituito il file, la metà già scaricata non serve più: lo si scoprirebbe solo alla fine, dopo ore.
+  const segno = part + ".sha"; if (sha) { let prima = ""; try { prima = fs.readFileSync(segno, "utf8"); } catch {} if (prima && prima !== sha) fs.rmSync(part, { force: true }); fs.writeFileSync(segno, sha); }
   let have = fs.existsSync(part) ? fs.statSync(part).size : 0; onBytes(have);
   for (let tries = 0; ; ) {
     // Una connessione che resta muta senza cadere si riapre: da sola aspetterebbe cinque minuti.
@@ -51,39 +59,50 @@ export async function fetchFile(url: string, dest: string, sha: string | undefin
   }
   if (sha) {
     onCheck?.(); const h = crypto.createHash("sha256"); for await (const c of fs.createReadStream(part, { highWaterMark: 4 << 20 })) { signal?.throwIfAborted(); h.update(c); }
-    if (h.digest("hex") !== sha) { fs.rmSync(part, { force: true }); throw new Error("file danneggiato: impronta non corrispondente, riprova"); }
+    if (h.digest("hex") !== sha) { fs.rmSync(part, { force: true }); fs.rmSync(segno, { force: true }); throw new Error("file danneggiato: impronta non corrispondente, riprova"); }
   }
-  fs.renameSync(part, dest);
+  fs.renameSync(part, dest); fs.rmSync(segno, { force: true });
 }
 
 /** Elenco dei file GGUF di un repository Hugging Face, con dimensione e impronta. */
-export async function repoFiles(repo: string): Promise<{ path: string; size: number; sha?: string }[]> {
+export async function repoFiles(repo: string, rev = "main"): Promise<{ path: string; size: number; sha?: string }[]> {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error("scrivi il repository come autore/nome");
-  const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main?recursive=true`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(r.status === 404 || r.status === 401 ? "repository non trovato" : "Hugging Face ha risposto " + r.status);
+  const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/${rev}?recursive=true`, { signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(r.status === 404 || r.status === 401 ? "repository non trovato" : "Hugging Face ha risposto " + r.status);
   return (await r.json() as any[]).filter(f => f.type === "file" && /\.gguf$/i.test(f.path)).map(f => ({ path: f.path, size: f.size, sha: f.lfs?.oid }));
 }
-export async function downloadModel(repo: string, files: string[], name: string, bozza?: Bozza): Promise<Job> {
+export async function downloadModel(repo: string, files: string[], name: string, bozza?: Bozza, rev?: string): Promise<Job> {
   const id = repo + "|" + files[0], old = jobs.get(id); if (old && (old.state === "scarico" || old.state === "verifico")) return old;
-  const pick = async (from: string, names: string[], to: (f: string) => string) => { const all = await repoFiles(from); return names.map(f => { const x = all.find(y => y.path === f); if (!x) throw new Error("file non trovato: " + f); return { ...x, repo: from, dest: to(f) }; }); };
-  const list = [...await pick(repo, files, f => path.join(folder(repo), path.basename(f))), ...(bozza ? await pick(bozza.repo, [bozza.file], () => bozzaAt(repo, bozza)) : [])];
+  const pick = async (from: string, names: string[], to: (f: string) => string, rev = "main"): Promise<{ path: string; size: number; sha?: string; repo: string; rev: string; dest: string }[]> => {
+    // Si prende la versione provata. Se l'autore l'ha tolta, quella di adesso: meglio di niente.
+    let all: Awaited<ReturnType<typeof repoFiles>>; try { all = await repoFiles(from, rev); } catch (e) { if (rev === "main" || !/non trovato/.test((e as Error).message)) throw e; return pick(from, names, to); }
+    return names.map(f => { const x = all.find(y => y.path === f); if (!x) throw new Error("file non trovato: " + f); return { ...x, repo: from, rev, dest: to(f) }; });
+  };
+  const list = [...await pick(repo, files, f => path.join(cartellaDi(repo), path.basename(f)), rev), ...(bozza ? await pick(bozza.repo, [bozza.file], () => bozzaAt(repo, bozza), bozza.rev) : [])];
   const total = list.reduce((s, f) => s + f.size, 0), free = fs.statfsSync(DIRS.data), have = list.reduce((s, f) => { for (const p of [f.dest, f.dest + ".part"]) if (fs.existsSync(p)) return s + fs.statSync(p).size; return s; }, 0);
   if (free.bavail * free.bsize < total - have + 5e9) throw new Error(`spazio su disco insufficiente: servono ${((total - have) / 1e9).toFixed(0)} GB più un margine di 5`);
   const job = { id, name, done: 0, total, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
+  fs.mkdirSync(cartellaDi(repo), { recursive: true }); if (!fs.existsSync(path.join(cartellaDi(repo), ORIGINE))) fs.writeFileSync(path.join(cartellaDi(repo), ORIGINE), repo);
   const riposa = sistema.sveglio(); (async () => {
-    try { for (const f of list) { job.state = "scarico"; await fetchFile(`https://huggingface.co/${f.repo}/resolve/main/${f.path.split("/").map(encodeURIComponent).join("/")}`, f.dest, f.sha, n => { job.done += n; }, job.ac.signal, () => { job.state = "verifico"; }); } job.state = "fatto"; }
-    catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = job.ac.signal.aborted ? undefined : (e as Error).message; } finally { riposa(); }
+    try { for (const f of list) { job.state = "scarico"; await fetchFile(`https://huggingface.co/${f.repo}/resolve/${f.rev}/${f.path.split("/").map(encodeURIComponent).join("/")}`, f.dest, f.sha, n => { job.done += n; }, job.ac.signal, () => { job.state = "verifico"; }); } job.state = "fatto"; }
+    catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = job.ac.signal.aborted ? undefined : motivo(e); } finally { riposa(); }
   })(); return job;
 }
 
 /** Il pacchetto da scaricare porta con sé il motore di Vertex già compilato e le librerie di Microsoft, che su un Windows appena installato mancano.
  *  Le librerie NVIDIA (550 MB) sono le stesse del motore ufficiale: si collegano, senza occupare altro spazio. */
 export const PACCHETTO = path.join(import.meta.dirname, "..", "motore", "pronto");
+/** File del motore ufficiale che non ci sono più. Capita con gli antivirus: tolgono una libreria a un programma che non conoscono, e il motore non parte senza dire perché. */
+export const mancanti = (engine = DIRS.engine): string[] => { const d = path.join(engine, BUILD.v); return fs.existsSync(d) ? [sistema.server, ...sistema.pezzi].filter(f => !fs.existsSync(path.join(d, f))) : []; };
+export const GUASTO = (m: string[]) => `Al motore ${m.length === 1 ? "manca un file" : "mancano dei file"} (${m.slice(0, 3).join(", ")}${m.length > 3 ? "…" : ""}), forse ${m.length === 1 ? "tolto" : "tolti"} dall'antivirus.`;
 export function completaMotore(da = PACCHETTO, engine = DIRS.engine): string[] {
   // Dove il motore non prende librerie da quello ufficiale (Mac) si usa da dov'è: vedi PLACES in llama.ts.
   const uff = path.join(engine, BUILD.v), fatti: string[] = []; if (da === PACCHETTO && !sistema.librerie.length) return fatti; if (!fs.existsSync(da) || !fs.existsSync(path.join(uff, sistema.server))) return fatti;
   const comuni = path.join(da, "comuni"), dll = fs.existsSync(comuni) ? fs.readdirSync(comuni) : []; for (const f of dll) if (!fs.existsSync(path.join(uff, f))) fs.copyFileSync(path.join(comuni, f), path.join(uff, f));
   for (const v of fs.readdirSync(da).filter(x => /^vertex-\d+$/.test(x))) {
-    const dest = path.join(engine, v), tmp = dest + ".tmp"; if (fs.existsSync(path.join(dest, sistema.server))) continue; fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(path.join(da, v), tmp, { recursive: true }); for (const f of dll) fs.copyFileSync(path.join(comuni, f), path.join(tmp, f));
+    const dest = path.join(engine, v), tmp = dest + ".tmp";
+    // C'è già: si rimettono solo i file spariti.
+    if (fs.existsSync(path.join(dest, sistema.server))) { for (const [d, l] of [[path.join(da, v), fs.readdirSync(path.join(da, v))], [comuni, dll], [uff, sistema.librerie]] as [string, string[]][]) for (const f of l) if (!fs.existsSync(path.join(dest, f)) && fs.existsSync(path.join(d, f))) try { fs.linkSync(path.join(d, f), path.join(dest, f)); } catch { fs.cpSync(path.join(d, f), path.join(dest, f), { recursive: true }); } continue; }
+    fs.rmSync(tmp, { recursive: true, force: true }); fs.cpSync(path.join(da, v), tmp, { recursive: true }); for (const f of dll) fs.copyFileSync(path.join(comuni, f), path.join(tmp, f));
     for (const f of sistema.librerie) try { fs.linkSync(path.join(uff, f), path.join(tmp, f)); } catch { fs.copyFileSync(path.join(uff, f), path.join(tmp, f)); } // il collegamento non riesce su dischi non NTFS
     fs.rmSync(dest, { recursive: true, force: true }); fs.renameSync(tmp, dest); fatti.push(v);
   }
@@ -92,7 +111,7 @@ export function completaMotore(da = PACCHETTO, engine = DIRS.engine): string[] {
 export async function installEngine(say: (s: string) => void = () => {}): Promise<Job> {
   const id = "motore", old = jobs.get(id), dir = path.join(DIRS.engine, BUILD.v); if (old && old.state === "scarico") return old;
   const job = { id, name: "Motore llama.cpp " + BUILD.v, done: 0, total: sistema.motore.byte, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
-  if (fs.existsSync(path.join(dir, sistema.server))) { completaMotore(); job.state = "fatto"; job.done = job.total; return job; }
+  if (fs.existsSync(path.join(dir, sistema.server)) && !mancanti().length) { completaMotore(); job.state = "fatto"; job.done = job.total; return job; }
   const tmp = path.join(DIRS.engine, "tmp-" + BUILD.v);
   try {
     const disco = fs.statfsSync(DIRS.data); if (disco.bavail * disco.bsize < job.total * 3 + 1e9) throw new Error(`spazio su disco insufficiente: per il motore servono ${Math.ceil((job.total * 3 + 1e9) / 1e9)} GB liberi`);
@@ -101,7 +120,7 @@ export async function installEngine(say: (s: string) => void = () => {}): Promis
     for (const [f] of BUILD.files) if (!sistema.estrai(path.join(tmp, f), out)) throw new Error("estrazione non riuscita: " + f);
     // Il pacchetto per Mac ha tutto dentro una cartella.
     const inside = fs.readdirSync(out), root = inside.length === 1 && !fs.existsSync(path.join(out, sistema.server)) ? path.join(out, inside[0]) : out; if (!fs.existsSync(path.join(root, sistema.server))) throw new Error("nel pacchetto manca " + sistema.server);
-    fs.renameSync(root, dir); fs.rmSync(tmp, { recursive: true, force: true }); completaMotore(); job.state = "fatto";
-  } catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = (e as Error).message; }
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { throw new Error("un file del motore è in uso: libera la memoria dalle impostazioni e riprova"); } fs.renameSync(root, dir); fs.rmSync(tmp, { recursive: true, force: true }); completaMotore(); job.state = "fatto";
+  } catch (e) { job.state = job.ac.signal.aborted ? "fermo" : "errore"; job.error = motivo(e); }
   return job;
 }

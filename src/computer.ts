@@ -10,9 +10,10 @@ import type { Scheda } from "./sistema/tipi.ts";
 import { findLlama, speeds } from "./engine.ts";
 import { conRitmo, prevedi } from "./backends/llama.ts";
 import { cadute } from "./backends/cadute.ts";
-import { catalogState, PACCHETTO } from "./downloads.ts";
+import { catalogState, mancanti, PACCHETTO } from "./downloads.ts";
+import { perche } from "./backends/process.ts";
 import { giudizio, giudizioDi, type Suggested } from "./consigli.ts";
-import { listModels, type Weights } from "./models.ts";
+import { listModels, nomeFile, weigh, type Model, type Weights } from "./models.ts";
 
 /** Pesi e misure dei modelli del catalogo, ricavati dai file veri: senza, per sapere se un modello gira bisognerebbe prima scaricarlo. Con la barra ("qwen4/Q4_K_XL"): le versioni proposte solo sui Mac. */
 const PESI: Record<string, { arch: string; moe?: boolean; engram?: boolean; ternario?: boolean; sizeGB: number; ctxTrain?: number; w: Weights }> = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "pesi.json"), "utf8"));
@@ -43,6 +44,12 @@ export function adatto(c: Suggested, pc: Pc, pieno: boolean): Qui {
   const misura = pc.mac ? undefined : veloce(c.misure, gb), lento = c.lento || !r.intero || !pc.mac && !!p.moe && pc.ram < 14;
   return { esito: lento ? "lento" : "si", ...(misura ? { misura } : {}), ...(!c.lento && !r.intero ? { perche: "Non sta tutto nella scheda: una parte la calcola il processore" } : pc.mac ? { perche: calcolato } : {}) };
 }
+/** Che cosa aspettarsi da un modello aggiunto dall'utente, che non abbiamo mai provato. Sui Mac lo dice giudizioDi per tutti. */
+export async function giudizioPc(m: Model): Promise<{ si: boolean; testo: string } | undefined> {
+  if (!m.aggiunto || sistema.unificata) return; const pc = await computer(), s = pc.scheda; if (!s || pc.ostacoli.length) return; const w = weigh(m), vram = Math.max(s.libera, s.totale - 1000), nostro = !!findLlama()?.own || fs.existsSync(PACCHETTO), r = prevedi(m, w, vram, pc.ram * 700, nostro, false);
+  if (!r) return { si: false, testo: "non ci sta nella memoria della scheda" }; if (r.intero) return { si: true, testo: "adatto a questo PC" };
+  return m.sizeGB * 1000 > vram + pc.ram * 700 ? { si: false, testo: "più grande della memoria di questo PC: scriverà lentissimo" } : { si: true, testo: "non sta tutto nella scheda: una parte la calcola il processore, quindi è lento" };
+}
 /** Il catalogo con il giudizio su questo computer. Se ne consiglia uno: il primo adatto per cui c'è posto sul disco. */
 export async function catalogoQui(secondi = 600) {
   const pc = await computer(secondi), nostro = !!findLlama()?.own, pieno = nostro || !pc.mac && fs.existsSync(PACCHETTO), l = catalogState(listModels(), pieno).map(c => ({ ...c, qui: adatto(c, pc, pieno) as Qui }));
@@ -58,21 +65,26 @@ const CALDO = ["normale", "un po' caldo", "caldo, rallenta", "molto caldo, ralle
 export const caldo = async () => sistema.unificata ? CALDO[Math.min(3, await sistema.calore())] : "";
 /** Il motore si avvia e vede la scheda? Dice in un colpo solo se mancano librerie, se il driver è vecchio e se il processore è adatto. */
 export async function provaMotore(): Promise<{ motore: string; bene: boolean; dettaglio: string } | undefined> {
-  const l = findLlama(); if (!l) return; const s = await sistema.scheda(), r = await lancia(l.exe, ["--list-devices"], { ...process.env, ...s?.env }), schede = r.testo.split("\n").map(x => x.trim()).filter(x => /^(CUDA|MTL|Metal)\w*\s*:/i.test(x)), n = Number(r.codice) >>> 0;
-  const perche = n === 0xC000001D ? "il processore non ha le istruzioni AVX2" : n === 0xC0000135 ? "manca una libreria di sistema" : r.codice !== 0 ? "si chiude con errore " + (n > 255 ? "0x" + n.toString(16) : r.codice) : "non vede la scheda video"; const bene = r.codice === 0 && schede.length > 0; return { motore: biglietto(l.exe, l.label), bene, dettaglio: bene ? schede.join("; ") : perche };
+  const l = findLlama(); if (!l) return; const s = await sistema.scheda(), r = await lancia(l.exe, ["--list-devices"], { ...process.env, ...s?.env }), schede = r.testo.split("\n").map(x => x.trim()).filter(x => /^(CUDA|MTL|Metal)\w*\s*:/i.test(x));
+  const via = mancanti(), motivo = [perche(r.codice) || "non vede la scheda video", via.length ? "mancano " + via.join(", ") : ""].filter(Boolean).join("; "), bene = r.codice === 0 && schede.length > 0; return { motore: biglietto(l.exe, l.label), bene, dettaglio: bene ? schede.join("; ") : motivo };
 }
-/** Toglie da un testo ciò che dice chi è l'utente: cartella personale, nome dell'account e del computer. */
+/** Toglie da un testo ciò che dice chi è l'utente: cartella personale, nome dell'account e del computer, le altre cartelle, gli indirizzi dei suoi server e le chiavi. */
 export function anonimo(t: string): string {
-  const fuori: [string, string][] = [[HOME, "~"], [HOME.replaceAll("\\", "/"), "~"], [HOME.replaceAll("\\", "\\\\"), "~"], [os.hostname(), "(pc)"], [os.userInfo().username, "(utente)"]]; for (const [a, b] of fuori) if (a.length > 2) t = t.replace(new RegExp(a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), b); return t;
+  const fuori: [string, string][] = [[HOME, "~"], [HOME.replaceAll("\\", "/"), "~"], [HOME.replaceAll("\\", "\\\\"), "~"], [os.hostname(), "(pc)"], [os.userInfo().username, "(utente)"]]; for (const [a, b] of fuori) if (a.length > 2) t = t.replace(new RegExp(a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), b);
+  // Delle altre cartelle resta solo il nome del file: il percorso può contenere il nome di un cliente o di un progetto.
+  return t.replace(/(?:\b[a-z]:|\\\\[^\\/:*?"<>|\s]+)(?:[\\/]+[^\\/:*?"<>|\r\n]*[^\\/:*?"<>|\s](?=[\\/]))*[\\/]+/gi, x => /^c:[\\/]+(windows|program files)/i.test(x) ? x : "(cartella)\\").replace(/(?<![\w.:~/])\/(?:Users|Volumes|home|mnt|media)\/(?:[^/:\r\n]+\/)*/g, "(cartella)/")
+    .replace(/https?:\/\/(?!(?:127\.0\.0\.1|localhost|huggingface\.co|github\.com)\b)[^\s/"'<>]+/gi, "(indirizzo)").replace(/((?:api[-_ ]?key|token|password|authorization|bearer)["']?\s*[:= ]\s*)(?!\d+\b)["']?[^\s"',]{6,}/gi, "$1(nascosto)");
 }
+/** Le opzioni aggiunte a mano al motore: servono i nomi, mentre un valore può essere una chiave o un percorso. */
+export const soloNomi = (args: string[]): string => args.map(x => x.startsWith("-") && !/^-[\d.]/.test(x) ? x.split("=")[0] : /^-?[\d.,]+[a-z%]?$/i.test(x) || /^(on|off|auto|true|false|f16|q\d\w*)$/i.test(x) ? x : "(…)").join(" ");
 const coda = (f: string, n: number, solo?: RegExp) => { try { return fs.readFileSync(path.join(DIRS.logs, f), "utf8").split(/\r?\n/).filter(x => x.trim() && (!solo || solo.test(x))).slice(-n); } catch { return []; } };
 /** Tutto ciò che serve per capire un problema su un altro computer, e niente che dica di chi è. Le chat non ci sono. */
 export async function resoconto(versione: string): Promise<string> {
-  const { pc, catalogo } = await catalogoQui(0), prova = await provaMotore(), s = pc.scheda, v = speeds(), gradi = await caldo(), imp = loadSettings(), n = (x: number) => x.toFixed(1).replace(".", ","), g = cadute(), noti = new Set(catalogo.map(c => path.basename(c.files[0]))), altri = listModels().filter(m => m.engine === "llama" && !noti.has(path.basename(m.path)));
+  const { pc, catalogo } = await catalogoQui(0), prova = await provaMotore(), s = pc.scheda, v = speeds(), gradi = await caldo(), imp = loadSettings(), n = (x: number) => x.toFixed(1).replace(".", ","), g = cadute(), noti = new Set(catalogo.map(c => path.basename(c.files[0]))), altri = listModels().filter(m => m.engine === "llama" && (!noti.has(path.basename(m.path)) || m.id !== nomeFile(m.path)));
   return anonimo([`Vertex ${versione}, ${sistema.versione}, Node ${process.version}`, `Processore: ${pc.processore}, ${pc.core} core. RAM ${n(pc.ram)} GB, liberi ${n(os.freemem() / 2 ** 30)}. Disco libero ${Math.round(pc.disco)} GB`,
     `Scheda: ${s ? `${s.nome}, ${n(s.totale / 1024)} GB, liberi ${n(s.libera / 1024)}${s.driver ? `, driver ${s.driver}` : ""}${s.calcolo ? `, generazione ${s.calcolo}` : ""}${s.env ? ", più di una presente" : ""}${gradi ? `, temperatura ${gradi}` : ""}` : "non trovata"}`,
     `Motore: ${prova ? `${prova.motore}, ${prova.bene ? "funziona" : "NON funziona: " + prova.dettaglio}` : "non installato"}`, ...pc.ostacoli.map(x => "Ostacolo: " + x), ...pc.avvisi.map(x => "Avviso: " + x),
-    ...(imp.ctx ? [`Finestra scelta a mano: ${imp.ctx}`] : []), ...(conRitmo() && imp.ritmo < 100 ? [`Ritmo ${imp.ritmo}%: scrive più piano di quanto potrebbe`] : []), ...(imp.extraArgs.length ? ["Opzioni aggiunte: " + imp.extraArgs.join(" ")] : []), "", "Modelli:",
+    ...(imp.ctx ? [`Finestra scelta a mano: ${imp.ctx}`] : []), ...(conRitmo() && imp.ritmo < 100 ? [`Ritmo ${imp.ritmo}%: scrive più piano di quanto potrebbe`] : []), ...(imp.extraArgs.length ? ["Opzioni aggiunte: " + soloNomi(imp.extraArgs)] : []), "", "Modelli:",
     ...catalogo.map(c => { const id = path.basename(c.files[0]).replace(/\.gguf$/i, "").replace(/-00001-of-\d+$/, ""), q = v[id]; return `  ${c.name}: ${{ si: "adatto", lento: "lento", no: "non adatto" }[c.qui.esito]}, ${c.state}${q?.write ? `. Qui scrive ${n(q.write)} token/s${q.read ? ` e legge ${Math.round(q.read)}` : ""}` : ""}${g[id] ? `. ${g[id].motore} si è chiuso ${g[id].volte} volte` : ""}`; }),
     ...altri.map(m => { const q = v[m.id], x = giudizioDi(m); return `  ${m.id}, ${n(m.sizeGB)} GB, non nel catalogo${x ? ": " + x.testo : ""}${q?.write ? `. Qui scrive ${n(q.write)} token/s` : ""}`; }),
     ...(([t, l]) => l.length ? ["", t, ...l.map(x => "  " + x.slice(0, 300))] : [])(["Ultimi problemi:", coda("vertex.log", 8)] as [string, string[]]), ...(([t, l]) => l.length ? ["", t, ...l.map(x => "  " + x.slice(0, 300))] : [])(["Ultima chiusura improvvisa del motore:", coda("motore-caduta.log", 12)] as [string, string[]])].join("\n"));

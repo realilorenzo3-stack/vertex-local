@@ -34,6 +34,12 @@ test("motore del pacchetto: si completa con le librerie di quello ufficiale, una
   scrivi(path.join(da, "vertex-8", sistema.server), "motore"); scrivi(path.join(da, "comuni", "msvcp140.dll"), "ms"); assert.deepEqual(completaMotore(da, eng), []); // manca ancora quello ufficiale
   scrivi(path.join(uff, sistema.server), "ufficiale"); for (const f of sistema.librerie) scrivi(path.join(uff, f), f); assert.deepEqual(completaMotore(da, eng), ["vertex-8"]); assert.deepEqual(fs.readdirSync(path.join(eng, "vertex-8")).sort(), [...sistema.librerie, "msvcp140.dll", sistema.server].sort()); assert.ok(fs.existsSync(path.join(uff, "msvcp140.dll"))); assert.deepEqual(completaMotore(da, eng), []); assert.deepEqual(fs.readdirSync(eng).sort(), [BUILD.v, "vertex-8"].sort());
 });
+test("motore a cui un antivirus ha tolto dei file: si vede quali, e ciò che si può si rimette da solo", async () => {
+  const { mancanti, GUASTO } = await import("../src/downloads.ts"), { perche } = await import("../src/backends/process.ts"), da = path.join(TMP, "pronto2"), eng = path.join(TMP, "motori2"), uff = path.join(eng, BUILD.v), scrivi = (f: string, t: string) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
+  assert.deepEqual(mancanti(eng), [], "motore mai installato: non è guasto"); const tutti = [sistema.server, ...new Set([...sistema.pezzi, ...sistema.librerie])]; for (const f of tutti) scrivi(path.join(uff, f), f); assert.deepEqual(mancanti(eng), []);
+  scrivi(path.join(da, "vertex-9", sistema.server), "motore"); scrivi(path.join(da, "comuni", "msvcp140.dll"), "ms"); completaMotore(da, eng); const nostro = path.join(eng, "vertex-9"), pieno = fs.readdirSync(nostro).sort(); for (const f of pieno.filter(f => f !== sistema.server)) fs.rmSync(path.join(nostro, f)); completaMotore(da, eng); assert.deepEqual(fs.readdirSync(nostro).sort(), pieno);
+  fs.rmSync(path.join(uff, tutti.at(-1)!)); assert.deepEqual(mancanti(eng), [tutti.at(-1)]); assert.match(GUASTO(mancanti(eng)), /manca un file/); assert.match(perche(3221225781), /libreria/); assert.equal(perche(0), ""); assert.match(perche(1), /errore 1/);
+});
 test("resoconto: niente nome dell'account, del computer o della cartella personale", () => {
   const h = os.homedir(), t = anonimo(`errore in ${path.join(h, "Documenti", "x.gguf")} e in ${JSON.stringify(path.join(h, "y"))} su ${os.hostname()}`); assert.ok(!t.includes(os.hostname())); if (os.userInfo().username.length > 2) assert.ok(!t.toLowerCase().includes(os.userInfo().username.toLowerCase())); assert.match(t, /~/);
 });

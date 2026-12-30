@@ -1,6 +1,6 @@
 # Motore di Vertex per Windows
 
-È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 8.000 righe aggiunte in 77 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
+È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 8.200 righe aggiunte in 77 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
 
 - **a esperti** (Qwen4 35B A3B, Inkling 2 Mini, Gemma 4 26B A4B, Nemotron 3.5 Bolt 74B, Qwen3.8 Flash-Next): la scheda tiene gli esperti più usati e ne scambia pochi alla volta;
 - **27B** (Qwen3.8 27B e la sua versione ternaria Bonsai): sta tutto sulla scheda, o quasi, e le bozze sono nello stesso file;
@@ -27,6 +27,7 @@ Vertex lo usa solo per questi modelli, dove è stato misurato. Per gli altri usa
 | Attenzione raggruppata (Inkling) | Le tre teste che guardano la stessa memoria si calcolano insieme: con un contesto molto pieno la memoria della scheda si legge una volta invece di tre |
 | Scelta veloce della parola | I candidati si prendono direttamente dalle probabilità, senza ordinare tutto il vocabolario. Il testo prodotto è identico |
 | RAM restituita | Quando la RAM libera scende sotto 2 GB, le pagine del file del modello tornano a Windows |
+| Poca RAM libera (dalla 9) | Se all'avvio la RAM non basta per la scorta normale, il motore non ci rinuncia più: smette di prestare agli esperti la memoria del blocco di lettura e tiene in RAM solo 192 esperti per gruppo, il resto si legge dal file. Con Inkling e circa 4,6 GB liberi scrive a 15-29 token/s invece di 7. Sotto i 4 GB circa ci rinuncia ancora, e Vertex avvisa |
 | Tetto alla memoria bloccata | Windows ne concede circa metà della RAM. Il motore resta sotto, e se viene rifiutata riprova con meno copie |
 | File staccato dalla memoria | Se il file del modello è mappato in memoria, o anche solo aperto nel modo normale dopo una lettura, Windows controlla la sua cache a ogni lettura diretta e la velocità scende da 1,9 a 0,8 GB/s. Il motore copia ciò che gli serve, stacca il file e tiene aperti solo i canali senza cache. La tabella delle parole e la tabella n-gram di Flash-Next (27 GB) si leggono a righe, quando servono. Solo per Nemotron, Flash-Next e i modelli densi: gli altri leggono poco dal disco |
 | Lettura anticipata dal file (Nemotron) | Con i testi lunghi servono quasi tutti gli esperti, quindi si sa già quali arriveranno dal file: 8 lettori li prendono in ordine mentre la scheda calcola, in 512 MB di RAM presi per il blocco e restituiti dopo |

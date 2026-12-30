@@ -2,7 +2,6 @@
 // (Ollama, vLLM, SGLang, KoboldCpp, TabbyAPI, Colibrì, un altro llama-server…).
 import { execFile } from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
 import { loadSettings, type Server } from "../config.ts";
 import { sistema } from "../sistema/index.ts";
 import type { Model } from "../models.ts";

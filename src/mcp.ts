@@ -38,7 +38,10 @@ export function compatta(s: any, livello = 0): any {
   } return out;
 }
 const slug = (s: string) => s.replace(/[^\w-]+/g, "_").slice(0, 30), fn = (name: string, description: string, parameters: any) => ({ type: "function", function: { name, description, parameters } });
-const intero = (server: string, t: McpTool) => fn(`${slug(server)}_${slug(t.name)}`.slice(0, 64), breve(t.description, 140), { type: "object", properties: {}, ...compatta(t.inputSchema || {}) });
+/** I nomi degli strumenti di Vertex. Una connessione non può prenderli: ciò che il modello chiede a "read" o "write" non deve mai finire a un altro programma. */
+const INTERNI = new Set(["list", "search", "read", "edit", "write", "run", "web_search", "web_read", "explore", "recall", "delegate", "mcp_find", "mcp_call"]);
+const suo = (server: string, t: McpTool) => { const n = `${slug(server)}_${slug(t.name)}`.slice(0, 64); return INTERNI.has(n) ? "ext_" + n : n; };
+const intero = (server: string, t: McpTool) => fn(suo(server, t), breve(t.description, 140), { type: "object", properties: {}, ...compatta(t.inputSchema || {}) });
 export const attivi = (c: { mcp?: string }): string[] => { if (!c.mcp || c.mcp === "[]") return []; try { const l = JSON.parse(c.mcp || "[]"), s = loadSettings().mcp; return l.filter((x: any) => typeof x === "string" && s[x]); } catch { return []; } };
 const accesi = (name: string) => { const off = new Set(loadSettings().mcp[name]?.off || []); return (noti()[name]?.tools || []).filter(t => !off.has(t.name)); };
 
@@ -66,7 +69,7 @@ export function cerca(q: string, names: string[]): string {
 }
 /** Che cosa farebbe davvero questa chiamata: serve per chiedere conferma. undefined se non riguarda MCP. */
 export function mcpCall(name: string, args: any, names: string[]): { server: string; tool: string; args: any } | undefined {
-  if (!names.length) return undefined; let a = args, n = name;
+  if (!names.length || (INTERNI.has(name) && name !== "mcp_call")) return undefined; let a = args, n = name;
   if (name === "mcp_call") { n = String(args?.name || ""); a = args?.arguments ?? {}; if (typeof a === "string") try { a = JSON.parse(a || "{}"); } catch { throw new Error('"arguments" deve essere un oggetto JSON'); } }
   const t = trova(n, names); if (!t) { if (name === "mcp_call") throw new Error(`strumento sconosciuto: ${n || "(senza nome)"}. Cercalo con mcp_find`); return undefined; }
   const manca = (t.tool.inputSchema?.required || []).filter((k: string) => a?.[k] === undefined); if (manca.length) throw new Error(`mancano i parametri: ${manca.join(", ")}. Istruzioni:\n${cerca(intero(t.server, t.tool).function.name, names)}`);

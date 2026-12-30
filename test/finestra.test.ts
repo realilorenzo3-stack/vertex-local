@@ -39,4 +39,17 @@ test("modelli di bozze: si abbinano a quello denso accanto e non compaiono da so
   // Fuori dai livelli resta sulla scheda solo l'uscita: la tabella delle parole sta in RAM.
   assert.equal(weigh({ path: path.join(dir, "Grande-IQ2.gguf") }).head, 128 / 2 ** 20); fs.rmSync(DIRS.models, { recursive: true });
 });
+test("due modelli con lo stesso nome si vedono tutti e due, e quello di prima non cambia nome", async () => {
+  const { catalogState, ORIGINE } = await import("../src/downloads.ts"), F = "Inkling-2-Mini-UD-Q2_K_XL", dir = (d: string) => path.join(DIRS.models, d), mio = dir("Inkling-2-Mini"), suo = dir("Huihui-Inkling-2-Mini-abliterated");
+  const fai = (d: string, giorno: number, n = F, arch = "x") => { fs.mkdirSync(d, { recursive: true }); const f = path.join(d, n + ".gguf"); fs.renameSync(gguf("t.gguf", { "general.architecture": arch }, ["output.weight"]), f); fs.utimesSync(f, giorno, giorno); return f; }, ids = () => Object.fromEntries(listModels().filter(m => m.own).map(m => [m.id, path.dirname(m.path)])), accanto = (d: string) => `${F} (${path.basename(d)})`;
+  const qui = () => catalogState(listModels(), true, 8).find(c => c.id === "inkling")!.state, s = path.join(DIRS.data, "settings.json");
+  fs.writeFileSync(s, JSON.stringify({ modelDirs: [DIRS.models] })); // senza, si vedono anche i modelli veri di chi lancia i test (LM Studio)
+  fai(suo, 2000); assert.deepEqual(ids(), { [F]: suo }); fs.writeFileSync(path.join(suo, ORIGINE), "huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF"); assert.equal(qui(), "assente", "quello di un altro autore non è quello del catalogo");
+  // Nell'ordine dei file viene prima "Huihui", ma il nome semplice è di chi c'era già. E viceversa.
+  const f = fai(mio, 1000); assert.deepEqual(ids(), { [F]: mio, [accanto(suo)]: suo }); assert.equal(listModels()[0].path, f); fs.utimesSync(f, 3000, 3000); assert.deepEqual(ids(), { [F]: suo, [accanto(mio)]: mio });
+  assert.equal(qui(), "incompleto", "manca la parte per le immagini"); fs.writeFileSync(path.join(mio, "mmproj-F16.gguf"), ""); assert.equal(qui(), "pronto");
+  // La stessa cosa scaricata anche da LM Studio non si ripete; i pezzi che accompagnano un modello non compaiono.
+  const lm = path.join(TMP, "lm", "unsloth", "Inkling-2-Mini-GGUF"); fai(lm, 4000); fai(suo, 1, "dspark-Inkling-2-Mini-BF16", "altro"); fs.writeFileSync(s, JSON.stringify({ modelDirs: [DIRS.models, path.join(TMP, "lm")] }));
+  assert.deepEqual(listModels().filter(m => m.engine === "llama").map(m => m.path).sort(), [path.join(mio, F + ".gguf"), path.join(suo, F + ".gguf")].sort()); fs.rmSync(s); fs.rmSync(DIRS.models, { recursive: true });
+});
 test.after(() => { setTimeout(() => process.exit(), 50); });

@@ -10,7 +10,7 @@ export class Tasti {
     clearTimeout(this.t); const intero = this.buf + s; this.buf = "";
     // Terminali che non segnalano l'incolla: più righe arrivate insieme non le ha scritte nessuno a mano.
     if (this.incolla === undefined && !intero.includes("\x1b") && /[\r\n](?=[^\r\n])/.test(intero) && intero.length > 6) return this.su({ nome: "incolla", testo: intero });
-    this.leggi(intero); if (this.buf) this.t = setTimeout(() => { const b = this.buf; this.buf = ""; if (b === "\x1b") this.su({ nome: "esc" }); else if (b.length > 1 && b[0] === "\x1b" && !/^\x1b[[\]O]/.test(b)) this.leggi(b, true); }, 40);
+    this.leggi(intero); if (this.buf && this.incolla === undefined) this.t = setTimeout(() => { const b = this.buf; this.buf = ""; if (b === "\x1b") this.su({ nome: "esc" }); else if (b.length > 1 && b[0] === "\x1b" && !/^\x1b[[\]O]/.test(b)) this.leggi(b, true); }, 40);
   }
   private leggi(s: string, tutto = false) {
     while (s) {

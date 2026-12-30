@@ -11,6 +11,18 @@ const pairs = (s: string) => { const m = new Map<string, number>(); for (let i =
 function alike(a: string, b: string) { a = plain(a).trim(); b = plain(b).trim(); if (a === b) return 1; if (a.length < 2 || b.length < 2) return 0; const x = pairs(a), y = pairs(b); let k = 0; for (const [p, n] of x) k += Math.min(n, y.get(p) || 0); return 2 * k / (a.length + b.length - 2); }
 const numbered = (l: string[], from: number, to: number) => l.slice(from, to).map((x, i) => `${from + i + 1}: ${x.replace(/\r$/, "").slice(0, 200)}`).join("\n");
 
+const largo = (s: string) => indent(s).replace(/\t/g, "    ").length, conTab = (l: string[]) => l.some(x => /^\t/.test(x)) && !l.some(x => /^ {2}/.test(x));
+/** La distanza tra un livello e il successivo, come la scrive il modello. Uno spazio solo non è un livello: è l'allineamento dei commenti (" * testo"). */
+const passo = (l: string[]) => { const tutti = [...new Set(l.filter(x => x.trim()).map(largo))].sort((a, b) => a - b), v = tutti.filter(x => !tutti.includes(x - 1)), d = v.slice(1).map((x, i) => x - v[i]); return d.length ? Math.min(...d) : 4; };
+/** Traduce i rientri scritti dal modello in quelli del file: si guarda a che livello sta ogni riga, partendo dalle righe che corrispondono. */
+function rientra(want: string[], have: string[], put: string[], tab: boolean): string[] {
+  const m = new Map<number, string>(); want.forEach((l, k) => { if (l.trim() && !m.has(largo(l))) m.set(largo(l), indent(have[k])); }); if (!m.size) return put;
+  const noti = [...m.keys()].sort((a, b) => a - b), a = noti[0], b = noti.findLast(n => n === a || !m.has(n - 1))!, salto = b > a ? (m.get(b)!.length - m.get(a)!.length) / (b - a) : tab ? 1 / passo([...want, ...put]) : 1;
+  return put.map(l => { if (!l.trim()) return l; const w = largo(l), x = m.get(w); if (x !== undefined) return x + l.trimStart(); const p = noti.findLast(n => n <= w && (n === a || !m.has(n - 1))) ?? a, base = m.get(p)!; if (tab && w - p === 1) return base + " " + l.trimStart(); const n = Math.max(0, base.length + Math.round((w - p) * salto)); return (n <= base.length ? base.slice(0, n) : base + (tab ? "\t" : " ").repeat(n - base.length)) + l.trimStart(); });
+}
+/** In un file rientrato solo con i tab, gli spazi scritti dal modello diventano tab: mescolarli rompe Python e i Makefile. */
+export function comeIlFile(t: string, neu: string): string { const l = neu.split("\n"); if (!conTab(t.split("\n")) || !l.some(x => /^ {2}/.test(x)) || l.some(x => /^\t/.test(x))) return neu; const p = Math.max(2, Math.min(8, passo(["", "x", ...l]))); return l.map(x => { const n = indent(x).length, k = Math.floor(n / p); return (n - k * p === 1 ? "\t".repeat(k) + " " : "\t".repeat(Math.round(n / p))) + x.slice(n); }).join("\n"); }
+
 export interface Edited { text: string; line: number; how: "" | "spazi" | "rientro" | "presente" }
 export function applyEdit(t: string, old: string, neu: string): Edited {
   if (!old.trim()) throw new Error('"old" è vuoto: indica il testo da sostituire, oppure usa write');
@@ -20,7 +32,7 @@ export function applyEdit(t: string, old: string, neu: string): Edited {
   const eol = t.includes("\r\n") ? "\r\n" : "\n", fix = (s: string) => s.replace(/\r?\n/g, eol);
   for (const o of new Set([old, fix(old)])) {
     const at: number[] = []; for (let i = t.indexOf(o); i >= 0; i = t.indexOf(o, i + o.length)) at.push(i);
-    if (at.length === 1) return { text: t.slice(0, at[0]) + (o === old && eol === "\n" ? neu : fix(neu)) + t.slice(at[0] + o.length), line: lineAt(at[0]), how: "" };
+    if (at.length === 1) return { text: t.slice(0, at[0]) + (o === old && eol === "\n" ? comeIlFile(t, neu) : fix(comeIlFile(t, neu))) + t.slice(at[0] + o.length), line: lineAt(at[0]), how: "" };
     if (at.length > 1) throw new Error(`testo trovato ${at.length} volte (righe ${at.slice(0, 8).map(lineAt).join(", ")}): aggiungi a "old" le righe vicine per renderlo unico`);
   }
   // 2-3. Righe uguali a meno di spazi finali e virgolette tipografiche, poi a meno del rientro.
@@ -34,17 +46,17 @@ export function applyEdit(t: string, old: string, neu: string): Edited {
     if (at.length !== 1) continue;
     let out = put;
     if (how === "rientro") {
-      const k = want.findIndex(l => l.trim()), have = indent(lines[at[0] + k]), had = indent(want[k]);
-      out = put.map(l => !l.trim() ? l : l.startsWith(had) ? have + l.slice(had.length) : have + l.trimStart());
+      const have = lines.slice(at[0], at[0] + want.length); out = rientra(want, have, put, conTab(have.some(l => /^\s/.test(l)) ? have : lines));
     }
     const cr = lines[at[0]].endsWith("\r") ? "\r" : "", last = at[0] + want.length === lines.length;
     const mid = neu === "" ? [] : out.map((l, i) => l + (last && i === out.length - 1 ? "" : cr));
     return { text: [...lines.slice(0, at[0]), ...mid, ...lines.slice(at[0] + want.length)].join("\n"), line: at[0] + 1, how };
   }
-  // Modifica già fatta: capita quando il modello ripete una chiamata.
-  if (neu.trim().length >= 12 && (t.includes(neu) || t.includes(fix(neu)))) return { text: t, line: lineAt(Math.max(t.indexOf(neu), t.indexOf(fix(neu)))), how: "presente" };
   // Nessuna corrispondenza: mostra il punto più simile, così il modello corregge senza rileggere il file.
-  let best = 0, at = 0; for (let i = 0; i < lines.length; i++) { let s = 0; const n = Math.min(want.length, 12); for (let k = 0; k < n; k++) s += i + k < lines.length ? alike(want[k], lines[i + k]) : 0; if (s / n > best) { best = s / n; at = i; } }
+  const simile = (i: number) => { let s = 0; const n = Math.min(want.length, 12); for (let k = 0; k < n; k++) s += i + k < lines.length ? alike(want[k], lines[i + k]) : 0; return s / n; };
+  let best = 0, at = 0; for (let i = 0; i < lines.length; i++) { const s = simile(i); if (s > best) { best = s; at = i; } }
+  // Modifica già fatta: capita quando il modello ripete una chiamata. Vale solo se "old" non somiglia di più a un altro punto: lì "new" c'è per caso, e la modifica manca.
+  const qui = Math.max(t.indexOf(neu), t.indexOf(fix(neu))); if (neu.trim().length >= 12 && qui >= 0) { const l = lineAt(qui); if (best < 0.45 || (at >= l - 1 && at < l - 1 + put.length) || simile(l - 1) >= best - 0.1) return { text: t, line: l, how: "presente" }; }
   throw new Error(best < 0.45 ? "testo non trovato nel file: leggilo e copia le righe esatte" : `testo non trovato. Il punto più simile è questo, copia da qui le righe esatte in "old":\n${numbered(lines, Math.max(0, at - 1), Math.min(lines.length, at + Math.min(want.length, 14) + 1))}`);
 }
 

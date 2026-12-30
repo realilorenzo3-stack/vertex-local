@@ -15,6 +15,7 @@ const AIUTO = `${NOME} ${VERSIONE}
 
   vertex modelli               elenca i modelli trovati
   vertex modelli scarica NOME  scarica un modello consigliato
+  vertex modelli aggiungi FILE usa un modello GGUF che hai già, senza copiarlo
   vertex motore installa       scarica e prepara il motore
   vertex controlla             dice se questo computer è adatto, e prepara un resoconto da mandare; con --prova misura anche la velocità (un minuto o due)
   vertex server                avvia l'interfaccia del browser senza aprirla
@@ -55,6 +56,9 @@ try {
   else if (cmd === "modelli" && resto[0] === "scarica") {
     const { downloadModel, jobs } = await import("./downloads.ts"), { catalogo } = await import("./consigli.ts"), { catalogoQui } = await import("./computer.ts"), c = catalogo().find(x => x.id === resto[1]);
     if (!c) for (const x of (await catalogoQui()).catalogo) console.log(`${x.id.padEnd(9)} ${x.name}, ${String(x.gb).replace(".", ",")} GB. ${x.qui.esito === "no" ? "Non adatto a questo computer: " + x.qui.perche : x.note + (x.qui.misura ? `. ${x.qui.misura} token/s nelle nostre prove` : "") + (x.qui.perche ? ". " + x.qui.perche : "") + (x.qui.esito === "lento" ? ". Lento" : x.qui.consigliato ? ". CONSIGLIATO" : "")}`); else { const j = await downloadModel(c.repo, c.files, c.name, c.bozza); await guarda(jobs.get(j.id)!); }
+  }
+  else if (cmd === "modelli" && resto[0] === "aggiungi") {
+    if (!resto[1]) throw new Error("Serve il file: vertex modelli aggiungi PERCORSO.gguf"); const { aggiungi } = await import("./aggiunti.ts"), r = aggiungi(path.resolve(resto[1])); console.log(`${r.model.id}: ${r.gia ? "c'è già" : "aggiunto, il file resta dov'è"}${r.model.vision ? ", vede le immagini" : ""}${r.avviso ? "\n" + r.avviso : ""}`);
   }
   else if (cmd === "modelli") { const { allModels } = await import("./agent.ts"); for (const m of await allModels()) console.log(`${m.id}  ${m.sizeGB} GB  ${m.engine}${m.vision ? "  visione" : ""}`); }
   else if (cmd === "" || cmd === "server") await browser(!cmd); else { console.error(`Comando sconosciuto: ${cmd}\n\n${AIUTO}`); process.exit(2); }

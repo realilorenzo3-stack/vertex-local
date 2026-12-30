@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,9 +26,11 @@ export function scegliScheda(csv: string): Scheda | undefined {
   const buone = l.filter(s => !s.calcolo || s.calcolo >= 7.5), s = (buone.length ? buone : l).sort((a, b) => b.totale - a.totale)[0]; if (!s) return;
   const { id, ...resto } = s; return l.length > 1 ? { ...resto, env: { CUDA_VISIBLE_DEVICES: id } } : resto;
 }
+let lavori = 0, veglia: NodeJS.Timeout | undefined, riposo: NodeJS.Timeout | undefined, guardia: ChildProcess | undefined;
+const accendiGuardia = () => { const p = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$t = Add-Type -PassThru -Name Sveglio -Namespace Vertex -MemberDefinition '[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint e);'; [void]$t::SetThreadExecutionState([uint32]2147483649); Wait-Process -Id ${process.pid}`], { stdio: "ignore", windowsHide: true }); p.on("error", () => {}); p.unref(); return p; };
 export const windows: Sistema = {
   nome: "Windows, PowerShell", shell: "PowerShell", server: "llama-server.exe", gruppo: false, motoreDa: 7, unificata: false, finestraMax: Infinity,
-  versione: `Windows ${+os.release().split(".")[2] >= 22000 ? 11 : 10} (${os.release()})`, librerie: ["cublas64_13.dll", "cublasLt64_13.dll"],
+  versione: `Windows ${+os.release().split(".")[2] >= 22000 ? 11 : 10} (${os.release()})`, librerie: ["cublas64_13.dll", "cublasLt64_13.dll"], pezzi: ["ggml.dll", "ggml-base.dll", "ggml-cuda.dll", "llama.dll", "llama-common.dll", "llama-server-impl.dll", "mtmd.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"],
   dati: path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Vertex"),
   motore: { files: [["llama-b13718-bin-win-cuda-13.5-x64.zip", "c82712c64e9c43b500985209d66b53414360cecfc157a5c15eabd0a692b8bc48"], ["cudart-llama-bin-win-cuda-13.5-x64.zip", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"]], byte: 656131090 },
   lms: path.join(os.homedir(), ".lmstudio", "bin", "lms.exe"), python: "python",
@@ -42,12 +44,15 @@ export const windows: Sistema = {
   chiudi: pid => { try { execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch {} },
   attivo: (pid, exe) => { try { return execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).toLowerCase().includes(`"${path.basename(exe).toLowerCase()}"`); } catch { return false; } },
   cartella: () => new Promise((ok, no) => execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", UTF8 + "Add-Type -AssemblyName System.Windows.Forms; $o=New-Object Windows.Forms.Form -Property @{TopMost=$true}; $d=New-Object Windows.Forms.FolderBrowserDialog; $d.Description='Cartella di lavoro per Vertex'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}"], { windowsHide: true, encoding: "utf8" }, (e, o) => e ? no(e) : ok(o.trim()))),
+  modello: () => new Promise((ok, no) => execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", UTF8 + "Add-Type -AssemblyName System.Windows.Forms; $o=New-Object Windows.Forms.Form -Property @{TopMost=$true}; $d=New-Object Windows.Forms.OpenFileDialog; $d.Title='Scegli il file del modello'; $d.Filter='Modelli GGUF (*.gguf)|*.gguf'; if($d.ShowDialog($o) -eq 'OK'){$d.FileName}"], { windowsHide: true, encoding: "utf8" }, (e, o) => e ? no(e) : ok(o.trim()))),
   appunti: testo => new Promise((ok, no) => { const p = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], { windowsHide: true }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
   apri: url => { spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true, windowsHide: true }).unref(); },
   estrai: (file, dove) => spawnSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dove], { windowsHide: true }).status === 0,
   scambio: async () => 0,
   capienza: undefined, calore: async () => 0,
-  sveglio: () => () => {}, // non ancora fatto: su Windows serve una chiamata di sistema (SetThreadExecutionState)
+  // Windows tiene conto della richiesta finché chi l'ha fatta è vivo: un piccolo PowerShell che aspetta la fine di Vertex, o che lo si chiuda. Lo schermo si spegne lo stesso.
+  // Parte solo se il lavoro dura (occupa 65 MB) e resta acceso un minuto dopo l'ultimo: fra una risposta e l'altra di un lavoro lungo il conto non riparte.
+  sveglio: () => { lavori++; clearTimeout(riposo); veglia ??= setTimeout(() => { if (lavori) guardia = accendiGuardia(); else veglia = undefined; }, 20000).unref(); let fatto = false; return () => { if (fatto) return; fatto = true; if (!--lavori) riposo = setTimeout(() => { clearTimeout(veglia); veglia = undefined; guardia?.kill(); guardia = undefined; }, 60000).unref(); }; },
   // undefined se non c'è una scheda NVIDIA: in quel caso decide llama.cpp.
   scheda: () => new Promise(ok => execFile("nvidia-smi", ["--query-gpu=uuid,name,memory.total,memory.free,driver_version,compute_cap", "--format=csv,noheader,nounits"], { windowsHide: true, timeout: 6000 }, (e, o) => ok(e ? undefined : scegliScheda(o)))),
   ostacoli: s => !s ? ["Non trovo una scheda NVIDIA. Questa versione è fatta per le schede NVIDIA: senza, i modelli girano solo sul processore, a poche parole al secondo. Se la scheda c'è, installa il driver da nvidia.com e riapri Vertex."]

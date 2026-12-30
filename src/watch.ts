@@ -3,8 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { projectFiles } from "./search.ts";
 
-const MAX_FILES = 6000, MAX_ONE = 2e6, MAX_ALL = 60e6;
-export interface Change { rel: string; before: Buffer | null; after: string }
+const MAX_FILES = 6000, MAX_ONE = 5e6, MAX_ALL = 60e6, MAX_NEW = 50e6, VUOTO = Buffer.alloc(0);
+/** grande: il file è cambiato ma era troppo grande per tenerne una copia, quindi non si può annullare. */
+export interface Change { rel: string; before: Buffer | null; after: Buffer; grande?: boolean }
 interface Held { m: number; s: number; b?: Buffer }
 /** Tiene in memoria i file del progetto, rileggendo solo quelli cambiati dall'ultima volta. Oltre i limiti non segue nulla: meglio non rallentare. */
 export class Watch {
@@ -21,8 +22,8 @@ export class Watch {
   }
   after(): Change[] {
     if (!this.on) return []; const now = this.stats(); if (!now) return []; const out: Change[] = [], text = (f: string) => { try { return fs.readFileSync(path.join(this.root, f)); } catch { return undefined; } };
-    for (const [f, x] of now) { const h = this.held.get(f); if (h && h.m === x.m && h.s === x.s) continue; if (x.s > MAX_ONE || (h && !h.b)) continue; const b = text(f); if (!b || h?.b?.equals(b)) continue; out.push({ rel: f, before: h ? h.b! : null, after: b.toString("utf8") }); }
-    for (const [f, h] of this.held) if (!now.has(f) && h.b && !fs.existsSync(path.join(this.root, f))) out.push({ rel: f, before: h.b, after: "" });
+    for (const [f, x] of now) { const h = this.held.get(f); if (h && h.m === x.m && h.s === x.s) continue; if (h && !h.b) { out.push({ rel: f, before: null, after: VUOTO, grande: true }); continue; } if (x.s > MAX_NEW) { out.push({ rel: f, before: h ? h.b! : null, after: VUOTO, grande: true }); continue; } const b = text(f); if (!b || h?.b?.equals(b)) continue; out.push({ rel: f, before: h ? h.b! : null, after: b }); }
+    for (const [f, h] of this.held) if (!now.has(f) && !fs.existsSync(path.join(this.root, f))) out.push({ rel: f, before: h.b || null, after: VUOTO, grande: !h.b || undefined });
     return out.slice(0, 400);
   }
 }

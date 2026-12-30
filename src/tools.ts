@@ -1,12 +1,16 @@
 // Strumenti: pochi, con descrizioni corte. Entrano nel contesto solo se la chat ha una cartella o il web attivi.
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import dns from "node:dns/promises";
+import dns from "node:dns";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
-import { ambiente, sistema } from "./sistema/index.ts";
+import zlib from "node:zlib";
+import { sistema } from "./sistema/index.ts";
 import { extract, focus, htmlText } from "./docs.ts";
-import { applyEdit, syntax } from "./edit.ts";
+import { avvia } from "./processo.ts";
+import { estraneo, leggi, nonTesto, scrivi, type Codifica } from "./testo.ts";
+import { applyEdit, comeIlFile, syntax } from "./edit.ts";
 import { agente, agenti } from "./agenti.ts";
 import { attivi, mcpTools } from "./mcp.ts";
 import { globOk, projectFiles, searchSafe, spread } from "./search.ts";
@@ -101,16 +105,27 @@ export function clip(s: string, max: number, hint = ""): string {
 }
 
 const privateIp = (ip: string) => { const v = ip.toLowerCase().replace(/^::ffff:/, ""); return net.isIPv4(v) ? /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(v + ".") || +v.split(".")[0] >= 224 : !/^[23]/.test(v); };
+const LOCALE = "gli indirizzi della rete locale sono bloccati";
+/** Il controllo sta dentro la ricerca del nome, e la connessione usa proprio gli indirizzi controllati. Cercandolo due volte, un sito malevolo potrebbe dare prima un indirizzo buono e poi quello del router. */
+export const cercaPubblico = (cerca: typeof dns.lookup = dns.lookup): any => (nome: string, o: any, ok: (e: Error | null, a?: any, f?: number) => void) => cerca(nome, { ...o, all: true }, (e: any, l: any) => { if (e) return ok(e); if (!l.length || l.some((a: any) => privateIp(a.address))) return ok(new Error(LOCALE)); if (o.all) ok(null, l); else ok(null, l[0].address, l[0].family); });
+const MAX_PAGINA = 8e6, cercato = cercaPubblico();
+function pagina(u: URL, signal: AbortSignal): Promise<http.IncomingMessage> {
+  const ip = u.hostname.replace(/^\[|\]$/g, ""); if (net.isIP(ip) && privateIp(ip)) return Promise.reject(new Error(LOCALE)); // con un indirizzo già in cifre non c'è nessun nome da cercare
+  return new Promise((ok, no) => (u.protocol === "https:" ? https : http).get(u, { lookup: cercato, signal, headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", accept: "text/html,application/xhtml+xml,*/*;q=0.8", "accept-language": "it,en;q=0.7", "accept-encoding": "gzip, br, deflate" } }, ok).on("error", no));
+}
 async function web(url: string, signal?: AbortSignal): Promise<{ type: string; body: Buffer; url: string }> {
-  for (let hop = 0; hop < 5; hop++) {
-    const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error("solo indirizzi http e https");
-    const addrs = await dns.lookup(u.hostname.replace(/^\[|\]$/g, ""), { all: true }); if (addrs.some(a => privateIp(a.address))) throw new Error("gli indirizzi della rete locale sono bloccati");
-    const r = await fetch(u, { redirect: "manual", headers: { "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "accept-language": "it,en;q=0.7" }, signal: AbortSignal.any([AbortSignal.timeout(20000), ...(signal ? [signal] : [])]) });
-    if (r.status >= 300 && r.status < 400 && r.headers.get("location")) { url = new URL(r.headers.get("location")!, u).href; await r.body?.cancel(); continue; }
-    if (!r.ok) throw new Error("il sito ha risposto " + r.status);
-    const parts: Uint8Array[] = []; let n = 0; for await (const c of r.body as any) { parts.push(c); if ((n += c.length) > 8e6) break; }
-    return { type: r.headers.get("content-type") || "", body: Buffer.concat(parts), url: u.href };
-  }
+  const tempo = AbortSignal.timeout(20000), s = signal ? AbortSignal.any([tempo, signal]) : tempo;
+  try {
+    for (let hop = 0; hop < 5; hop++) {
+      const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw new Error("solo indirizzi http e https"); const r = await pagina(u, s), stato = r.statusCode || 0;
+      if (stato >= 300 && stato < 400 && r.headers.location) { url = new URL(r.headers.location, u).href; r.destroy(); continue; }
+      if (stato < 200 || stato > 299) { r.destroy(); throw new Error("il sito ha risposto " + stato); }
+      const parti: Buffer[] = []; let n = 0; for await (const c of r) { parti.push(c); if ((n += c.length) > MAX_PAGINA) break; } let body: Buffer = Buffer.concat(parti); const come = String(r.headers["content-encoding"] || "").toLowerCase();
+      // Una pagina compressa può gonfiarsi a dismisura: oltre il limite si rifiuta. finishFlush: se è stata tagliata, si tiene ciò che c'è.
+      const o = { maxOutputLength: MAX_PAGINA * 4, finishFlush: zlib.constants.Z_SYNC_FLUSH }; if (come.includes("br")) body = zlib.brotliDecompressSync(body, { maxOutputLength: MAX_PAGINA * 4, finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH }); else if (come.includes("gzip")) body = zlib.gunzipSync(body, o); else if (come.includes("deflate")) try { body = zlib.inflateSync(body, o); } catch { body = zlib.inflateRawSync(body, o); }
+      return { type: r.headers["content-type"] || "", body, url: u.href };
+    }
+  } catch (e) { if (tempo.aborted && !signal?.aborted) throw new Error("il sito non ha risposto entro 20 secondi"); throw e; }
   throw new Error("troppi reindirizzamenti");
 }
 
@@ -119,21 +134,29 @@ export interface Ctx {
   numbered?: boolean;                                                  // righe numerate: nelle esplorazioni servono per citare file:riga
   ask?: string;                                                        // la domanda dell'utente
   focus?: string;                                                      // cosa si sta cercando: i file lunghi si leggono per parti pertinenti
-  snap?: (root: string, rel: string, before: Buffer | null, after: string) => void; // copia prima di ogni modifica
+  snap?: (root: string, rel: string, before: Buffer | null, after: Buffer) => (() => void) | void; // copia prima di ogni modifica. Restituisce come toglierla, se la scrittura non riesce
   recall?: (id: number | undefined, query: string | undefined) => string;
 }
 const BOM = "\ufeff";
 /** PowerShell aggiunge un segno invisibile in testa ai file UTF-8, che rompe JSON e script: si toglie, se prima non c'era. */
-export function dropBom(full: string, before: Buffer | null, after: string): string {
-  if (!after.startsWith(BOM) || /\.(ps1|psm1|csv)$/i.test(full) || before?.subarray(0, 3).equals(Buffer.from(BOM))) return after;
-  fs.writeFileSync(full, after.slice(1)); return after.slice(1);
+export function dropBom(full: string, before: Buffer | null, after: Buffer): Buffer {
+  const segno = Buffer.from(BOM); if (!after.subarray(0, 3).equals(segno) || /\.(ps1|psm1|csv)$/i.test(full) || before?.subarray(0, 3).equals(segno)) return after;
+  fs.writeFileSync(full, after.subarray(3)); return after.subarray(3);
 }
 /** Scrive un file tenendone la copia precedente, poi controlla la sintassi. */
-async function save(c: Ctx, full: string, text: string, done: string): Promise<string> {
-  const before = fs.existsSync(full) ? fs.readFileSync(full) : null; if (/\.psm?1$/i.test(full) && /[^\x00-\x7f]/.test(text) && !text.startsWith(BOM)) text = BOM + text; // senza, PowerShell legge male gli accenti
-  fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, text);
-  c.snap?.(fs.realpathSync(c.workspace), path.relative(fs.realpathSync(c.workspace), full).replaceAll("\\", "/"), before, text);
+async function save(c: Ctx, full: string, text: string, done: string, cod: Codifica = "utf8"): Promise<string> {
+  const before = fs.existsSync(full) ? fs.readFileSync(full) : null; if (cod === "utf8" && /\.psm?1$/i.test(full) && /[^\x00-\x7f]/.test(text) && !text.startsWith(BOM)) text = BOM + text; // senza, PowerShell legge male gli accenti
+  const dati = scrivi(text, cod); if (!dati) throw new Error(`il file è in una codifica vecchia (Windows-1252) che non ha il carattere "${estraneo(text)}": usa un carattere semplice, oppure riscrivi tutto il file con write, che lo converte in UTF-8`);
+  // Prima la copia, poi la scrittura: se il disco è pieno o si blocca a metà, il file di prima torna al suo posto.
+  const base = fs.realpathSync(c.workspace), togli = c.snap?.(base, path.relative(base, full).replaceAll("\\", "/"), before, dati);
+  try { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, dati); }
+  catch (e) { try { if (before && !fs.readFileSync(full).equals(before)) fs.writeFileSync(full, before); else if (!before) fs.rmSync(full, { force: true }); togli?.(); } catch {} throw e; }
   const bad = await syntax(full, text); return done + (bad ? `\nAttenzione, ora il file ha un errore di sintassi. ${bad}` : "");
+}
+/** Tra ciò che c'è e ciò che si aggiunge in fondo: una riga vuota nel codice e nei testi, nessuna dove ogni riga è un dato o la voce di un elenco. */
+function stacco(rel: string, t: string, neu: string, eol: string): string {
+  const righe = /\.(m?[jt]sx?|cjs|cts|mts|py|rb|go|rs|java|kt|swift|cs|c|h|cc|cpp|hpp|php|css|scss|less|html?|vue|svelte|ps1|psm1|sh|bat|sql|lua|r|dart|md|markdown|txt|tex)$/i.test(rel), voce = /^\s*([-*+|>]|\d+[.)])/, ultima = t.trimEnd().split("\n").at(-1)!;
+  return righe && !(voce.test(neu) && voce.test(ultima)) && !(/^[ \t]/.test(neu) && !neu.includes("\n")) ? eol + eol : eol;
 }
 export async function runTool(name: string, a: any, c: Ctx): Promise<string> {
   const need = (k: string) => { if (typeof a?.[k] !== "string") throw new Error(`manca il parametro "${k}"`); return a[k] as string; };
@@ -149,8 +172,8 @@ export async function runTool(name: string, a: any, c: Ctx): Promise<string> {
     case "search": return spread(await searchSafe(inside(c.workspace, "."), need("regex"), typeof a.glob === "string" ? a.glob : undefined, c.signal), Math.min(c.maxChars, c.focus ? 3500 : 8000)) || "nessun risultato";
     case "read": {
       const { full: p, note } = existing(c.workspace, need("path")); if (fs.statSync(p).size > 30e6) throw new Error("file troppo grande"); const office = /\.(pdf|docx|xlsx|pptx)$/i.test(p);
-      const buf = fs.readFileSync(p); if (!office && buf.subarray(0, 4000).includes(0)) throw new Error("file binario");
-      const lines = (office ? (await extract(p, buf)).text : buf.toString("utf8")).split(/\r?\n/); if (lines.length > 1 && !lines.at(-1)) lines.pop();
+      const buf = fs.readFileSync(p); if (!office && !leggi(buf)) throw new Error("file binario");
+      const lines = (office ? (await extract(p, buf)).text : leggi(buf)!.testo).split(/\r?\n/); if (lines.length > 1 && !lines.at(-1)) lines.pop();
       // File lungo aperto senza dire da dove: sfogliarlo tutto riempirebbe la finestra. Si danno la struttura e le parti vicine alla domanda.
       const size = lines.reduce((s, l) => s + l.length + 1, 0), q = c.focus || c.ask;
       if (q && !a.from && size > (c.focus ? Math.min(7000, c.maxChars) : Math.max(12000, c.maxChars * 2.5))) { const t = focus(lines, q, c.focus ? Math.min(5500, c.maxChars) : c.maxChars); if (t) return note + t; }
@@ -159,21 +182,18 @@ export async function runTool(name: string, a: any, c: Ctx): Promise<string> {
       return note + (from > 1 || i < lines.length ? `[righe ${from}-${i} di ${lines.length}${i < lines.length ? `; continua con from=${i + 1}${(lines.length - i) > (i - from + 1) * 3 ? ", ma per trovare un punto preciso usa search" : ""}` : ""}]\n` : "") + (out || "(file vuoto)");
     }
     case "edit": {
-      const { full, rel, note } = existing(c.workspace, need("path")), t = fs.readFileSync(full, "utf8");
-      if (a.old === "" && need("new").trim()) { const eol = t.includes("\r\n") ? "\r\n" : "\n"; return save(c, full, t.replace(/\s*$/, t.trim() ? eol + eol : "") + a.new.trim().replace(/\r?\n/g, eol) + eol, `${note}aggiunto in fondo a ${rel}`); }
+      const { full, rel, note } = existing(c.workspace, need("path")), l = nonTesto(full) ? undefined : leggi(fs.readFileSync(full)); if (!l) throw new Error(`${rel} non è un file di testo: edit lo rovinerebbe. Per cambiarlo serve uno script o il suo programma`); const { testo: t, cod } = l;
+      if (a.old === "" && need("new").trim()) { const eol = t.includes("\r\n") ? "\r\n" : "\n", neu = comeIlFile(t, a.new.replace(/\r/g, "").replace(/^(?:[ \t]*\n)+/, "").trimEnd()); return save(c, full, t.replace(/\s*$/, t.trim() ? stacco(rel, t, neu, eol) : "") + neu.replace(/\r?\n/g, eol) + eol, `${note}aggiunto in fondo a ${rel}`, cod); }
       const r = applyEdit(t, need("old"), need("new"));
       if (r.how === "presente") return `${rel} contiene già questo testo (riga ${r.line}): nessuna modifica necessaria`;
-      return save(c, full, r.text, `${note}modificato ${rel}, riga ${r.line}${r.how === "rientro" ? " (rientro adattato al file)" : ""}`);
+      return save(c, full, r.text, `${note}modificato ${rel}, riga ${r.line}${r.how === "rientro" ? " (rientro adattato al file)" : ""}`, cod);
     }
-    case "write": { const full = inside(c.workspace, need("path")); return save(c, full, need("content"), `scritto ${a.path} (${need("content").split("\n").length} righe)`); }
+    case "write": { const full = inside(c.workspace, need("path")); if (nonTesto(full)) throw new Error(`un file ${path.extname(full)} non è testo: scritto così non si aprirebbe. Crealo con uno script, oppure usa un formato di testo`); return save(c, full, need("content"), `scritto ${a.path} (${need("content").split("\n").length} righe)`); }
     case "recall": { const id = Number(a.id) || undefined, q = typeof a.query === "string" && a.query.trim() ? a.query : undefined; if (!id && !q) throw new Error('indica "id" oppure "query"'); return clip(c.recall?.(id, q) || "niente in archivio", c.maxChars); }
-    case "run": return await new Promise((ok, no) => {
-      const p = spawn(...sistema.comando(need("command")), { cwd: inside(c.workspace, "."), env: ambiente(), windowsHide: true, detached: sistema.gruppo, stdio: ["ignore", "pipe", "pipe"] });
-      let out = ""; const add = (d: Buffer) => { out += d; if (out.length > 4e5) out = out.slice(0, 5e4) + out.slice(-2e5); }; p.stdout.on("data", add); p.stderr.on("data", add);
-      let note = ""; const stop = (why: string) => { note = why; if (p.pid) sistema.chiudi(p.pid); };
-      const t = setTimeout(() => stop("\n[interrotto dopo 120 s]"), 120000), ab = () => stop("\n[interrotto dall'utente]"); c.signal?.addEventListener("abort", ab, { once: true });
-      p.on("error", no); p.on("close", code => { clearTimeout(t); c.signal?.removeEventListener("abort", ab); ok(clip(out.trim() || "(nessun output)", c.maxChars) + note + (code ? `\n[codice di uscita ${code}]` : "")); });
-    });
+    case "run": {
+      const r = await avvia(sistema.comando(need("command")), inside(c.workspace, "."), 120000, c.signal);
+      return clip(r.testo || "(nessun output)", c.maxChars) + ({ tempo: "\n[interrotto dopo 120 s]", utente: "\n[interrotto dall'utente]", "": "" })[r.fermato] + (r.acceso ? "\n[il comando è finito e ha lasciato acceso un programma]" : "") + (r.codice ? `\n[codice di uscita ${r.codice}]` : "");
+    }
     case "web_search": {
       const r = await web("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(need("query")), c.signal), h = r.body.toString("utf8"), out: string[] = [];
       for (const b of h.split(/class="result results_links/).slice(1)) { const l = /class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/s.exec(b); if (!l || /duckduckgo\.com\/y\.js/.test(l[1])) continue; const u = /uddg=([^&"]+)/.exec(l[1]); out.push(`${out.length + 1}. ${htmlText(l[2])}\n${u ? decodeURIComponent(u[1]) : l[1]}\n${htmlText(/class="result__snippet"[^>]*>(.*?)<\/a>/s.exec(b)?.[1] || "").slice(0, 220)}`); if (out.length >= 6) break; }

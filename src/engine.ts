@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sistema } from "./sistema/index.ts";
-import { DIRS, loadSettings, type Effort } from "./config.ts";
+import { DIRS, loadSettings, registra, type Effort } from "./config.ts";
 import type { Model } from "./models.ts";
 import { errorText, type Backend, type Caps } from "./backends/types.ts";
 import { openLlama, findLlama } from "./backends/llama.ts";
@@ -12,6 +12,8 @@ import { openStrata } from "./backends/strata.ts";
 import { openLms, openServer } from "./backends/remote.ts";
 export { findLlama };
 
+/** MB da lasciare sempre liberi sul disco: con meno, anche l'archivio delle chat e Windows o macOS smettono di funzionare bene. */
+const MARGINE = 2000;
 export interface Msg { role: "system" | "user" | "assistant" | "tool"; content: any; reasoning_content?: string; tool_calls?: any[]; tool_call_id?: string; name?: string }
 export interface GenStats { prompt: number; cached: number; evaluated: number; output: number; ppSpeed: number; tgSpeed: number; firstTokenMs: number; totalMs: number; blind?: boolean } // blind: il motore non dice quanto ha riusato
 export interface GenResult { content: string; reasoning: string; toolCalls: any[]; finish: string; stats: GenStats }
@@ -19,6 +21,7 @@ export interface GenOpts {
   messages: Msg[]; tools?: any[]; effort: Effort; maxTokens: number; signal?: AbortSignal; schema?: object; temperature?: number;
   onText?: (t: string) => void; onReasoning?: (t: string) => void; onProgress?: (done: number, total: number) => void;
   onCall?: (name: string, args: string) => void; // chiamata a uno strumento mentre viene scritta
+  pensa?: number; // tetto di token al solo ragionamento, per le richieste interne: alcuni modelli ragionano anche a "minimo", e finivano lo spazio prima di scrivere
 }
 const SPEEDS = path.join(DIRS.data, "velocita.json"); export const speeds = (): Record<string, { read: number; write: number }> => { try { return JSON.parse(fs.readFileSync(SPEEDS, "utf8")); } catch { return {}; } };
 const OPEN = { llama: openLlama, strata: openStrata, lmstudio: openLms, server: openServer };
@@ -117,17 +120,21 @@ export class Engine {
 
   // ---- memoria KV su disco ----
   private tag() { return crypto.createHash("sha1").update([this.model!.id, this.b!.ctx, this.vision, this.label].join("|")).digest("hex").slice(0, 10); }
-  private note(x: string) { fs.appendFileSync(path.join(DIRS.logs, "vertex.log"), new Date().toISOString() + " " + x + "\n"); }
+  private note(x: string) { registra(x); }
+  /** MB liberi sul disco dove si salvano le chat. */
+  private libero() { try { const s = fs.statfsSync(DIRS.kv); return s.bavail * s.bsize / 1e6; } catch { return Infinity; } }
   private async write(f: string): Promise<boolean> {
     if (!this.b?.save || this.saveErrors >= 3 || loadSettings().kvDiskMB <= 0) return false;
+    if (this.libero() < MARGINE) { this.trim(); if (this.libero() < MARGINE) return false; } // rileggere la chat costa secondi, un disco pieno blocca tutto
     try { await this.b.save(f); this.saveErrors = 0; return true; } catch (e) { this.saveErrors++; this.note("salvataggio: " + (e as Error).message); fs.rmSync(path.join(DIRS.kv, f), { force: true }); return false; }
   }
   private async read(f: string): Promise<boolean> {
     const p = path.join(DIRS.kv, f); if (!this.b?.restore || !fs.existsSync(p)) return false;
     try { await this.b.restore(f); return true; } catch (e) { this.note("ripresa: " + (e as Error).message); fs.rmSync(p, { force: true }); return false; }
   }
-  private trim() {
-    const max = loadSettings().kvDiskMB * 1e6, files = fs.readdirSync(DIRS.kv).filter(f => f.endsWith(".bin") && !f.startsWith("punto-")).map(f => { const s = fs.statSync(path.join(DIRS.kv, f)); return { f, s: s.size, t: s.mtimeMs }; }).sort((a, b) => b.t - a.t);
+  /** Toglie le copie più vecchie oltre il limite scelto, e quelle che servono a lasciare un margine sul disco. Sono solo una scorciatoia: la chat resta nell'archivio. */
+  trim() {
+    const files = fs.readdirSync(DIRS.kv).filter(f => f.endsWith(".bin") && !f.startsWith("punto-")).map(f => { const s = fs.statSync(path.join(DIRS.kv, f)); return { f, s: s.size, t: s.mtimeMs }; }).sort((a, b) => b.t - a.t), max = Math.min(loadSettings().kvDiskMB, files.reduce((n, x) => n + x.s, 0) / 1e6 + this.libero() - MARGINE) * 1e6;
     let sum = 0; for (const x of files) if ((sum += x.s) > max) fs.rmSync(path.join(DIRS.kv, x.f), { force: true });
   }
   private async saveChat() {
@@ -140,7 +147,7 @@ export class Engine {
     if (this.chat === chat) return false;
     await this.saveChat(); this.chat = chat; this.dirty = false; this.chatTokens = 0; return this.read(`${chat}-${this.tag()}.bin`);
   }
-  forget(chat: string) { for (const f of fs.readdirSync(DIRS.kv)) if (f.startsWith(chat + "-")) fs.rmSync(path.join(DIRS.kv, f), { force: true }); if (this.chat === chat) { this.chat = ""; this.dirty = false; } }
+  forget(chat: string) { for (const f of fs.readdirSync(DIRS.kv)) if (f.startsWith(chat + "-")) fs.rmSync(path.join(DIRS.kv, f), { force: true }); if (this.chat === chat) { this.chat = ""; this.dirty = false; this.dropMarks(); } }
   /** La memoria del motore non corrisponde più a nessuna chat (è stata usata per altro). */
   detach() { this.chat = ""; this.dirty = false; }
 
@@ -164,12 +171,18 @@ export class Engine {
     const b = this.b!; return b.thinking?.[e] ?? thinkingOptions(e, b.caps, this.model!.engine !== "server")[0];
   }
 
-  async generate(o: GenOpts): Promise<GenResult> { const riposa = sistema.sveglio(); try { return await this.scrivi(o); } finally { riposa(); } }
+  async generate(o: GenOpts): Promise<GenResult> {
+    const riposa = sistema.sveglio(); try {
+      const r = await this.scrivi(o); if (o.pensa === undefined || r.content.trim() || r.toolCalls.length || o.signal?.aborted) return r;
+      // Fermato mentre ragiona, un modello a volte chiude il messaggio senza scrivere la risposta: si ripete una volta senza tetto e con più spazio.
+      return await this.scrivi({ ...o, pensa: undefined, maxTokens: Math.max(o.maxTokens, Math.min(o.maxTokens + 2500, this.ctx - r.stats.prompt - 100)) });
+    } finally { riposa(); }
+  }
   private async scrivi(o: GenOpts): Promise<GenResult> {
     const b = this.b; if (!b) throw new Error("Nessun modello caricato."); const t0 = Date.now(); let first = 0; const own = b.caps.slots;
     const body = { ...(b.modelName ? { model: b.modelName } : {}), messages: o.messages, ...(o.tools?.length ? { tools: o.tools } : {}), ...this.thinking(o.effort), max_tokens: o.maxTokens, temperature: o.temperature ?? loadSettings().temperature, top_p: 0.9, top_k: 20,
       ...(o.schema && b.caps.grammar ? { response_format: { type: "json_schema", json_schema: { name: "risposta", strict: true, schema: o.schema } } } : {}),
-      stream: true, stream_options: { include_usage: true }, ...(own ? { cache_prompt: true, return_progress: true } : {}) };
+      stream: true, stream_options: { include_usage: true }, ...(own ? { cache_prompt: true, return_progress: true, ...(o.pensa !== undefined ? { reasoning_budget_tokens: o.pensa } : {}) } : {}) };
     let r: Response; try { r = await b.chat(body, o.signal); } catch (e) { if (o.signal?.aborted) throw e; if (b.finito) { const x = await caduto(b); if (x) throw x; } throw new Error(b.label + " non risponde: " + ((e as any).cause?.message || (e as Error).message)); }
     if (!r.ok || !r.body) throw new Error(b.label + ": " + errorText(await r.text(), r.status));
     this.dirty = true;

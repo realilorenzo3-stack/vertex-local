@@ -1,6 +1,7 @@
 // Estrae il testo dagli allegati e, se sono lunghi, sceglie solo i brani utili alla domanda.
 import zlib from "node:zlib";
 import path from "node:path";
+import { leggi } from "./testo.ts";
 
 const MAX_XML = 200 << 20;
 /** Lettore ZIP minimo (docx, xlsx, pptx sono ZIP). */
@@ -24,13 +25,28 @@ const ent = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => {
 const xmlText = (x: string) => ent(x.replace(/<[^>]+>/g, ""));
 
 function docx(z: Map<string, () => Buffer>) {
-  const x = z.get("word/document.xml")!().toString("utf8");
+  // Fuori ciò che nel documento non si legge: il testo cancellato con le revisioni, i codici dei campi, le copie per i vecchi programmi.
+  const x = z.get("word/document.xml")!().toString("utf8").replace(/<w:(delText|instrText)\b[^>]*(?:\/>|>.*?<\/w:\1>)/gs, "").replace(/<mc:Fallback\b.*?<\/mc:Fallback>/gs, "");
   return x.replace(/<w:tr[ >].*?<\/w:tr>/gs, r => "| " + [...r.matchAll(/<w:tc[ >].*?<\/w:tc>/gs)].map(c => xmlText(c[0].replace(/<\/w:p>/g, " ")).trim()).join(" | ") + " |\n")
     .replace(/<w:p[ >].*?<\/w:p>/gs, p => { const h = /<w:pStyle w:val="(?:Heading|Titolo)(\d)"/.exec(p); return (h ? "#".repeat(+h[1]) + " " : "") + xmlText(p.replace(/<w:tab\/>/g, "\t").replace(/<w:br[^>]*\/>/g, "\n")) + "\n"; }).replace(/<[^>]+>/g, "").replace(/&(\w+|#\w+);/g, m => ent(m));
 }
+/** Excel conserva le date come numeri di giorni: che siano date lo dice solo il formato della cella. Per ogni stile: "" se è un numero, altrimenti che cosa mostrare. */
+function stiliData(z: Map<string, () => Buffer>): string[] {
+  const x = z.get("xl/styles.xml")?.().toString("utf8") || "", propri = new Map([...x.matchAll(/<numFmt\b[^>]*>/g)].map(m => [/numFmtId="(\d+)"/.exec(m[0])?.[1], /formatCode="([^"]*)"/.exec(m[0])?.[1] || ""]));
+  return [...(/<cellXfs\b.*?<\/cellXfs>/s.exec(x)?.[0] || "").matchAll(/<xf\b[^>]*>/g)].map(m => {
+    const id = /numFmtId="(\d+)"/.exec(m[0])?.[1] || "0", n = +id, f = propri.has(id) ? ent(propri.get(id)!).replace(/"[^"]*"|\\.|_.|\*./g, "").toLowerCase() : n >= 14 && n <= 17 ? "d" : n === 22 ? "d h" : n >= 18 && n <= 21 || n === 45 || n === 47 ? "h" : n === 46 ? "[h]" : "";
+    if (/\[h+\]|\[m+\]|\[s+\]/.test(f)) return "durata"; const p = f.replace(/\[[^\]]*\]/g, "").split(";")[0].replace(/general/g, ""); if (/[#0?]/.test(p.replace(/[.,]0+/g, "").replace(/s\.?0+/g, "s"))) return ""; return (/[dy]|m{3}/.test(p) ? "data" : "") + (/[hs]/.test(p) ? "ora" : "");
+  });
+}
+function dataExcel(v: number, come: string, dal1904: boolean): string {
+  const s = Math.round(v * 86400), due = (n: number) => String(n).padStart(2, "0"); if (come === "durata") return `${Math.floor(s / 3600)}:${due(Math.floor(s / 60) % 60)}:${due(s % 60)}`;
+  // Excel crede che il 1900 fosse bisestile: prima di marzo i conti sono spostati di un giorno.
+  const d = new Date((s + (dal1904 ? 1462 : v < 60 && v >= 1 ? 1 : 0) * 86400) * 1000 + Date.UTC(1899, 11, 30)); if (isNaN(+d)) return String(v); const g = d.toISOString(), ora = g.slice(11, s % 60 ? 19 : 16);
+  return come === "ora" || v < 1 ? ora : come === "data" || !(s % 86400) && come !== "ora" ? g.slice(0, 10) : `${g.slice(0, 10)} ${ora}`;
+}
 function xlsx(z: Map<string, () => Buffer>) {
   const shared = z.has("xl/sharedStrings.xml") ? [...z.get("xl/sharedStrings.xml")!().toString("utf8").matchAll(/<si>(.*?)<\/si>/gs)].map(m => xmlText(m[1].replace(/<rPh.*?<\/rPh>/gs, ""))) : [];
-  const wb = z.get("xl/workbook.xml")!().toString("utf8"), rel = z.get("xl/_rels/workbook.xml.rels")!().toString("utf8"); let out = "";
+  const wb = z.get("xl/workbook.xml")!().toString("utf8"), stili = stiliData(z), dal1904 = /<workbookPr\b[^>]*date1904="(1|true)"/.test(wb), rel = z.get("xl/_rels/workbook.xml.rels")!().toString("utf8"); let out = "";
   const attr = (t: string, a: string) => new RegExp(`\\b${a}="([^"]*)"`).exec(t)?.[1] ?? "";
   const target = new Map([...rel.matchAll(/<Relationship [^>]+>/g)].map(m => [attr(m[0], "Id"), attr(m[0], "Target").replace(/^\/?(xl\/)?/, "xl/")]));
   for (const s of wb.matchAll(/<sheet [^>]+>/g)) {
@@ -40,8 +56,8 @@ function xlsx(z: Map<string, () => Buffer>) {
       const cells: string[] = [];
       for (const c of r[0].matchAll(/<c ([^>]*?)(?:\/>|>(.*?)<\/c>)/gs)) {
         const ref = /r="([A-Z]+)/.exec(c[1])?.[1]; if (ref) { let n = 0; for (const ch of ref) n = n * 26 + ch.charCodeAt(0) - 64; while (cells.length < n - 1 && cells.length < 200) cells.push(""); }
-        const v = /<v>(.*?)<\/v>/s.exec(c[2] || "")?.[1] ?? "", t = /t="(\w+)"/.exec(c[1])?.[1];
-        cells.push(t === "s" ? shared[+v] ?? "" : t === "inlineStr" ? xmlText(c[2] || "") : ent(v));
+        const v = /<v>(.*?)<\/v>/s.exec(c[2] || "")?.[1] ?? "", t = /\bt="(\w+)"/.exec(c[1])?.[1], data = !t || t === "n" ? stili[+(/\bs="(\d+)"/.exec(c[1])?.[1] || -1)] : "";
+        cells.push(t === "s" ? shared[+v] ?? "" : t === "inlineStr" ? xmlText(c[2] || "") : data && v && +v >= 0 ? dataExcel(+v, data, dal1904) : ent(v));
       }
       if (cells.some(Boolean)) out += cells.join("\t") + "\n";
     }
@@ -72,8 +88,7 @@ export async function extract(name: string, buf: Buffer): Promise<{ text: string
   if (ext === ".pdf") { ({ text, pages } = await pdf(buf)); if (text.replace(/\[pagina \d+\]|\s/g, "").length < 20) throw new Error("questo PDF contiene solo immagini (scansione): non c'è testo da leggere"); }
   else if (ext === ".docx") text = docx(unzip(buf)); else if (ext === ".xlsx" || ext === ".xlsm") text = xlsx(unzip(buf)); else if (ext === ".pptx") text = pptx(unzip(buf));
   else {
-    if (buf[0] === 0xff && buf[1] === 0xfe) text = buf.toString("utf16le", 2);
-    else { if (buf.subarray(0, 8000).includes(0)) throw new Error("formato non supportato"); try { text = new TextDecoder("utf-8", { fatal: true }).decode(buf); } catch { text = new TextDecoder("windows-1252").decode(buf); } }
+    const l = leggi(buf); if (!l) throw new Error("formato non supportato"); text = l.testo.replace(/^\ufeff/, "");
     if (ext === ".html" || ext === ".htm") text = htmlText(text);
   }
   text = text.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();

@@ -18,6 +18,8 @@ export function reapOrphan() {
   try { fs.unlinkSync(PIDFILE); } catch {}
 }
 
+/** Un programma che Windows non riesce ad avviare si chiude senza scrivere nulla: il motivo sta solo nel codice di uscita. */
+export const perche = (codice: unknown): string => { const n = Number(codice) >>> 0; return n === 0xC000001D ? "il processore non ha le istruzioni AVX2" : n === 0xC0000135 ? "manca una sua libreria, forse tolta dall'antivirus" : !codice ? "" : `si chiude con errore ${n > 255 ? "0x" + n.toString(16) : codice}`; };
 export interface Proc { alive(): boolean; finito(ms: number): Promise<boolean>; stop(): Promise<void>; kill(): void }
 export async function launch(o: { exe: string; args: string[]; cwd?: string; env: NodeJS.ProcessEnv; url: string; onExit: (esito?: number | string | null) => void; signal?: AbortSignal; ready?: (j: any) => boolean }): Promise<Proc> {
   let log = "", failed = "";
@@ -39,7 +41,7 @@ export async function launch(o: { exe: string; args: string[]; cwd?: string; env
   try {
     for (;;) {
       o.signal?.throwIfAborted();
-      if (!alive()) throw new Error("Il motore non è partito. " + (failed || why()));
+      if (!alive()) throw new Error("Il motore non è partito. " + (failed || why().trim() || perche(p.exitCode)));
       if (Date.now() > limit) throw new Error("Il modello non si è caricato entro 6 minuti.");
       try { const r = await fetch(o.url + "/health"); if (r.ok && (o.ready?.(await r.json()) ?? true)) break; } catch {}
       await new Promise(r => setTimeout(r, 200));

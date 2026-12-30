@@ -21,7 +21,7 @@ const disegna = prova(async () => {
 });
 export async function annullaDa(turno, riapri) {
   if (!await sicuro("Annullare le modifiche?", "I file tornano com'erano prima di questo messaggio. Si annullano anche le modifiche dei messaggi successivi.", "Annulla le modifiche")) return; const r = await api("POST", `chats/${S.cur.chat.id}/undo`, { turn: turno });
-  avviso(r.skipped.length ? `Lasciati così, perché cambiati nel frattempo: ${r.skipped.join(", ")}` : r.done.length === 1 ? "1 file riportato a prima" : `${r.done.length} file riportati a prima`); await riapri();
+  avviso(r.skipped.length ? `${r.done.length ? `Riportati a prima: ${r.done.length}. ` : ""}Lasciati com'erano, perché cambiati da te nel frattempo, troppo grandi o aperti in un altro programma: ${r.skipped.join(", ")}` : r.done.length === 1 ? "1 file riportato a prima" : `${r.done.length} file riportati a prima`); await riapri();
 }
 quando("uso", carota); quando("chat", () => { if (aperto()) disegna(); }); quando("fine", () => { if (aperto() && vista === "file") disegna(); });
 export const ripristina = () => { if (localStorage.pannello && innerWidth > 1180) pannello(localStorage.pannello, true); };

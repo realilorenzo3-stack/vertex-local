@@ -18,6 +18,11 @@ export const DIRS = {
 };
 for (const d of Object.values(DIRS)) fs.mkdirSync(d, { recursive: true });
 
+/** Una riga nel registro. Se non si può scrivere (disco pieno) si va avanti lo stesso: il registro non deve fermare una chat. */
+export const registra = (x: string): void => { try { fs.appendFileSync(path.join(DIRS.logs, "vertex.log"), new Date().toISOString() + " " + x + "\n"); } catch {} };
+
+/** Un file di modello scelto dall'utente, e quando l'ha scelto. */
+export interface Aggiunto { path: string; da: number }
 export type Effort = "minimo" | "normale" | "alto";
 /** Un server compatibile con OpenAI aggiunto dall'utente. ctx serve quando il server non dichiara la sua finestra. */
 export interface Server { name: string; url: string; key: string; ctx?: number; vision?: boolean }
@@ -33,6 +38,7 @@ export interface Settings {
   idleMinutes: number;      // dopo quanto liberare VRAM e RAM (0 = mai)
   kvDiskMB: number;         // spazio massimo per le chat salvate su disco
   modelDirs: string[];
+  modelFiles: Aggiunto[];   // modelli aggiunti uno per uno, lasciati dove sono
   extraArgs: string[];      // opzioni aggiuntive per llama-server
   lmstudio: { url: string; key: string };
   servers: Server[];
@@ -44,19 +50,26 @@ export interface Settings {
 }
 const DEFAULTS: Settings = {
   v: 2, model: "", ctx: 0, effort: "minimo", instructions: "", temperature: 0.7, idleMinutes: 15, kvDiskMB: 6000,
-  modelDirs: [path.join(DATA, "models"), path.join(HOME, ".lmstudio", "models")], extraArgs: [],
+  modelDirs: [path.join(DATA, "models"), path.join(HOME, ".lmstudio", "models")], modelFiles: [], extraArgs: [],
   lmstudio: { url: "http://127.0.0.1:1234", key: "" }, servers: [], mcp: {}, tema: "chiaro", terminale: "auto", ritmo: 100, api: false,
 };
-const FILE = path.join(DATA, "settings.json");
+const FILE = path.join(DATA, "settings.json"), ROTTO = path.join(DATA, "settings-illeggibile.json");
 /** Il motore rilegge questo file ogni secondo, quindi il ritmo cambia anche a metà risposta. */
 export const RITMO = path.join(DATA, "ritmo");
 
 export function loadSettings(): Settings {
+  let t = ""; try { t = fs.readFileSync(FILE, "utf8").replace(/^\ufeff/, ""); } catch { return { ...DEFAULTS }; }
   try {
-    const j = JSON.parse(fs.readFileSync(FILE, "utf8")); if (!j.v) { j.v = 2; if (j.ctx === 32768) j.ctx = 0; } // era il valore fisso della 0.1: ora la finestra è automatica
-    return { ...DEFAULTS, ...j };
-  } catch { return { ...DEFAULTS }; }
+    // Chi lo modifica a mano lascia spesso una virgola di troppo: non è un motivo per perdere tutto.
+    let j: any; try { j = JSON.parse(t); } catch { j = JSON.parse(t.replace(/,(\s*[}\]])/g, "$1")); } if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("non è un elenco di impostazioni"); if (!j.v) { j.v = 2; if (j.ctx === 32768) j.ctx = 0; } // era il valore fisso della 0.1: ora la finestra è automatica
+    if (!Array.isArray(j.modelFiles)) delete j.modelFiles; return { ...DEFAULTS, ...j };
+  } catch {
+    // Illeggibile: si parte dai valori iniziali, ma il file com'era resta accanto. Dentro possono esserci chiavi e server che l'utente non ha altrove.
+    try { if (t.trim() && (!fs.existsSync(ROTTO) || fs.readFileSync(ROTTO, "utf8") !== t)) fs.writeFileSync(ROTTO, t); } catch {} return { ...DEFAULTS };
+  }
 }
+/** Il file delle impostazioni messo da parte perché illeggibile, se c'è. Dopo un giorno non se ne parla più. */
+export const impostazioniRotte = (): string => { try { return Date.now() - fs.statSync(ROTTO).mtimeMs < 864e5 ? ROTTO : ""; } catch { return ""; } };
 const clampInt = (v: unknown, lo: number, hi: number, d: number) => {
   const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
@@ -71,6 +84,7 @@ export function saveSettings(patch: Partial<Settings>): Settings {
   if (patch.idleMinutes !== undefined) next.idleMinutes = clampInt(patch.idleMinutes, 0, 1440, cur.idleMinutes);
   if (patch.kvDiskMB !== undefined) next.kvDiskMB = clampInt(patch.kvDiskMB, 0, 200000, cur.kvDiskMB);
   const http = (u: unknown) => { try { const x = new URL(String(u)); return /^https?:$/.test(x.protocol) ? x.href.replace(/\/+$/, "") : ""; } catch { return ""; } };
+  if (Array.isArray(patch.modelFiles)) next.modelFiles = patch.modelFiles.filter(x => typeof x?.path === "string" && path.isAbsolute(x.path) && /\.gguf$/i.test(x.path)).slice(0, 500).map(x => ({ path: x.path, da: Number(x.da) || Date.now() }));
   if (patch.lmstudio && http(patch.lmstudio.url)) next.lmstudio = { url: http(patch.lmstudio.url), key: String(patch.lmstudio.key ?? cur.lmstudio.key) };
   if (Array.isArray(patch.servers)) next.servers = patch.servers.filter(s => s?.name && http(s.url)).slice(0, 20).map(s => ({ name: String(s.name).replace(/[:\s]+/g, "-").slice(0, 40), url: http(s.url), key: String(s.key || ""), ctx: Number(s.ctx) > 0 ? clampInt(s.ctx, 2048, 2097152, 8192) : undefined, vision: !!s.vision }));
   if (patch.tema && ["chiaro", "scuro", "sistema"].includes(patch.tema)) next.tema = patch.tema; if (patch.terminale && ["auto", "chiaro", "scuro"].includes(patch.terminale)) next.terminale = patch.terminale; if (typeof patch.api === "boolean") next.api = patch.api;

@@ -18,7 +18,7 @@ HOW TO START
 Keep the black window open: that is the program. For the terminal version open terminale.cmd.
 
 GOOD TO KNOW
-- Close games, heavy programs and unused browser tabs before loading a model.
+- Close games, heavy programs and unused browser tabs before loading a model. It wants about 5 GB of free RAM: with less it still works, but it can be up to eight times slower.
 - The models are heavily compressed and make mistakes. Check what matters.
 - If you give Vertex a folder it can change files and run commands with your permissions. It asks first: read what you approve.
 

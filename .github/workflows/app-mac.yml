@@ -1,7 +1,12 @@
 # Compila il motore per Mac e crea Vertex.app con la sua immagine disco, senza usare il computer di nessuno.
 # Parte solo a mano. I Mac di GitHub hanno una scheda grafica virtuale: le prove del motore si fanno su un Mac vero, con motore/macos/compila.sh.
 name: app per Mac
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      motore:
+        description: "Versione da cui prendere il motore già provato su un Mac vero, per esempio v0.8.2. Vuoto: si compila"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -15,7 +20,15 @@ jobs:
       # Senza la parte facoltativa di pdfjs, come nel pacchetto per Windows: Vertex legge solo il testo.
       - run: npm ci --omit=optional
       - run: npm test
-      - name: Motore
+      - name: Motore già provato, dall'app pubblicata
+        if: inputs.motore != ''
+        env: { DA: "${{ inputs.motore }}", GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download "$DA" -R "$GITHUB_REPOSITORY" -p '*-mac.dmg' -D "$RUNNER_TEMP/prima"; cd "$RUNNER_TEMP/prima"; shasum -a 256 *.dmg
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/immagine" *.dmg; D="$HOME/Library/Application Support/Vertex/engine"; mkdir -p "$D"
+          cp -R "$RUNNER_TEMP/immagine/Vertex.app/Contents/Resources/vertex/motore/pronto/"vertex-* "$D/"; hdiutil detach -quiet "$RUNNER_TEMP/immagine"; "$D/"vertex-*/llama-server --version
+      - name: Motore da compilare
+        if: inputs.motore == ''
         run: |
           command -v ninja || brew install ninja
           SENZA_PROVE=1 motore/macos/compila.sh
