@@ -39,6 +39,13 @@ jobs:
         run: |
           A="$RUNNER_TEMP/app/Vertex.app/Contents/Resources"; VERTEX_DATA="$RUNNER_TEMP/dati" "$A/node/node" "$A/vertex/bin/vertex.js" server & sleep 5
           curl -sf http://127.0.0.1:47800/api/state | grep -q '"engineReady":true'
+      - name: Che cosa cambia dall'app pubblicata
+        if: inputs.motore != ''
+        run: |
+          cd "$RUNNER_TEMP"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/prima-app" prima/*.dmg; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/nuova-app" app/*.dmg
+          codesign --verify --deep --strict nuova-app/Vertex.app && echo "firma locale a posto"; ls nuova-app; du -sk prima-app/Vertex.app nuova-app/Vertex.app; ls -la prima/*.dmg app/*.dmg
+          M=Vertex.app/Contents/Resources/vertex/motore/pronto; diff -r "prima-app/$M" "nuova-app/$M" && echo "motore identico"
+          diff -rq prima-app/Vertex.app nuova-app/Vertex.app || true
       - uses: actions/upload-artifact@v4
         with:
           name: Vertex-mac
