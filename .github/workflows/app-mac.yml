@@ -44,7 +44,27 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/prima-app" prima/*.dmg; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/nuova-app" app/*.dmg
           codesign --verify --deep --strict nuova-app/Vertex.app && echo "firma locale a posto"; ls nuova-app; du -sk prima-app/Vertex.app nuova-app/Vertex.app; ls -la prima/*.dmg app/*.dmg
-          M=Vertex.app/Contents/Resources/vertex/motore/pronto; diff -r "prima-app/$M" "nuova-app/$M" && echo "motore identico"
+          M=Vertex.app/Contents/Resources/vertex/motore/pronto; diff -r "prima-app/$M" "nuova-app/$M" > /dev/null && echo "motore identico, firma compresa"
+          # Ogni app viene firmata di nuovo, quindi i file del motore cambiano sempre: qui si confronta il codice, senza la firma. Se è diverso ci si ferma.
+          python3 - "prima-app/$M" "nuova-app/$M" <<'FINE'
+          import os, struct, sys
+          def codice(p):
+              b = bytearray(open(p, "rb").read()); firma = 0
+              if b[:4] != b"\xcf\xfa\xed\xfe": return bytes(b), 0
+              o, fine = 32, len(b)
+              for _ in range(struct.unpack_from("<I", b, 16)[0]):
+                  c, n = struct.unpack_from("<II", b, o)
+                  if c == 0x1d: fine, firma = struct.unpack_from("<II", b, o + 8); b[o + 8:o + 16] = bytes(8)
+                  if c == 0x19 and b[o + 8:o + 18] == b"__LINKEDIT": b[o + 32:o + 40] = b[o + 48:o + 56] = bytes(8)
+                  o += n
+              return bytes(b[:fine]), firma
+          def elenco(d): return sorted(os.path.relpath(os.path.join(r, f), d) for r, _, x in os.walk(d) for f in x)
+          a, b = sys.argv[1:]; diversi = sorted(set(elenco(a)) ^ set(elenco(b))); firme = [0, 0]
+          for f in sorted(set(elenco(a)) & set(elenco(b))):
+              (x, i), (y, j) = codice(os.path.join(a, f)), codice(os.path.join(b, f)); firme[0] += i; firme[1] += j
+              if x != y: diversi.append(f)
+          print("file del motore:", len(elenco(b)), "| byte di firma prima e ora:", *firme, "| codice diverso:", diversi or "nessuno"); sys.exit(bool(diversi))
+          FINE
           diff -rq prima-app/Vertex.app nuova-app/Vertex.app || true
       - uses: actions/upload-artifact@v4
         with:
