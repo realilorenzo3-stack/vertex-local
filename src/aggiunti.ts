@@ -5,7 +5,9 @@ import { loadSettings, saveSettings } from "./config.ts";
 import { tr } from "./lingua.ts";
 import { ACCOMPAGNA, listModels, nomeFile, parteDi, readGguf, type Model } from "./models.ts";
 
-const uguali = (a: string, b: string) => process.platform === "linux" ? a === b : a.toLowerCase() === b.toLowerCase();
+// Per macOS "è" in un carattere solo o in due è lo stesso nome, e la finestra di scelta restituisce quello in due: si confronta senza differenza, e si usa il nome scritto sul disco.
+const forma = (x: string) => process.platform === "linux" ? x : (process.platform === "darwin" ? x.normalize() : x).toLowerCase(), uguali = (a: string, b: string) => forma(a) === forma(b);
+const suDisco = (f: string) => { if (process.platform !== "darwin") return f; try { const x = fs.readdirSync(path.dirname(f)).find(x => x.normalize() === path.basename(f).normalize()); return x ? path.join(path.dirname(f), x) : f; } catch { return f; } };
 export interface Nome { da: string; a: string }
 /** Il modello c'è tutto, ma una o più parti hanno il nome cambiato: per caricarlo vanno rinominate, e lo decide l'utente. */
 export class DaRinominare extends Error { nomi: Nome[]; constructor(nomi: Nome[]) { super(tr`Per usare questo modello va corretto il nome di un file: ${nomi.map(x => `${path.basename(x.da)} → ${path.basename(x.a)}`).join(", ")}.`); this.nomi = nomi; } }
@@ -39,10 +41,11 @@ export interface Aggiunta { model: Model; gia: boolean; parti: number; avviso?: 
 /** Aggiunge all'elenco i modelli scelti, senza copiarli. Insieme al modello si possono scegliere tutte le sue parti e i file che lo accompagnano: resta un modello solo. gia: c'era.
  *  rinomina: l'utente ha detto sì a correggere i nomi delle parti. */
 export function aggiungiTutti(scelti: string[], rinomina = false): Aggiunta[] {
+  scelti = scelti.map(suDisco);
   const qui = (file: string) => listModels().find(m => m.engine === "llama" && uguali(m.path, file)), veri = scelti.filter(x => !ACCOMPAGNA.test(path.basename(x)));
   // Scelto da solo un file che un modello dell'elenco usa già (di solito quello per le immagini): non è un errore, è già al suo posto.
   if (!veri.length && scelti.length) { const m = listModels().find(m => scelti.some(x => uguali(m.mmproj || "", x) || uguali(m.bozza || "", x))); if (m) return [{ model: m, gia: true, parti: +(parteDi(path.basename(m.path))?.di || 1) }]; }
-  const l = new Map<string, ReturnType<typeof controlla>>(); for (const x of veri.length ? veri : scelti.slice(0, 1)) { const c = controlla(x); l.set(c.file.toLowerCase(), c); }
+  const l = new Map<string, ReturnType<typeof controlla>>(); for (const x of veri.length ? veri : scelti.slice(0, 1)) { const c = controlla(x); l.set(forma(c.file), c); }
   const nomi = [...l.values()].flatMap(x => x.nomi); if (nomi.length) {
     if (!rinomina) throw new DaRinominare(nomi);
     for (const { da, a } of nomi) try { fs.renameSync(da, a); } catch { throw new Error(tr`Non riesco a rinominare ${path.basename(da)}: forse un altro programma lo sta usando. Chiudilo e riprova.`); }

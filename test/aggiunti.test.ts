@@ -64,11 +64,15 @@ test("dal server: aggiungere, vedere dove sta, sapere che manca, togliere", asyn
   assert.equal((await req("POST", "remove", { id: "Dal-Server" })).s, 400, "non si elimina dal disco un file che non è di Vertex"); fs.renameSync(f, f + ".via"); assert.deepEqual((await req("GET", "state?fresh=1")).j.assenti, [f]);
   assert.equal((await req("DELETE", "models", { path: f })).s, 200); assert.equal((await req("DELETE", "models", { path: f })).s, 404); assert.deepEqual((await req("GET", "state?fresh=1")).j.assenti, []); s.close(); s.closeAllConnections();
 });
+test("Mac: un nome con gli accenti, come lo restituisce la finestra di scelta, è lo stesso file", { skip: process.platform !== "darwin" }, () => {
+  const [una, due] = inParti("università", ["Modèle-Q4-00001-of-00002.gguf", "Modèle-Q4-00002-of-00002.gguf"]), scomposto = (x: string) => x.normalize("NFD"); assert.notEqual(scomposto(due), due);
+  const r = aggiungi(scomposto(due)); assert.deepEqual([r.gia, r.parti, r.model.path.normalize(), r.model.id.normalize()], [false, 2, una.normalize(), "Modèle-Q4"]); assert.equal(aggiungi(una).gia, true); assert.equal(aggiungiTutti([una, scomposto(una), scomposto(due)]).length, 1); assert.equal(loadSettings().modelFiles.length, 1); assert.equal(togli(una), true); assert.equal(loadSettings().modelFiles.length, 0);
+});
 test("Mac: la finestra di scelta è scritta in un modo che macOS capisce", { skip: process.platform !== "darwin" }, async () => {
   // Il pannello si prepara davvero, ma non si mostra: al posto della scelta si rilegge ciò che è stato impostato.
   const { spawnSync } = await import("node:child_process"), { PANNELLO } = await import("../src/sistema/macos.ts"), mostra = 'p.runModal == 1 ? p.URLs.js.map(x => x.path.js).join("\\n") : ""', attiva = "app.activateIgnoringOtherApps(true);"; assert.ok(PANNELLO.includes(mostra) && PANNELLO.includes(attiva));
   for (const cartella of ["1", ""]) { const titolo = `L'"è" \\ $(boh)`, r = spawnSync("osascript", ["-l", "JavaScript", "-e", PANNELLO.replace(attiva, "").replace(mostra, "JSON.stringify([p.message.js, p.canChooseDirectories, p.canChooseFiles, p.allowsMultipleSelection, Number(p.level)])"), titolo, cartella], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); assert.deepEqual(JSON.parse(r.stdout), [titolo, !!cartella, !cartella, !cartella, 8]); }
   // Più file scelti: al posto del pannello risponde un elenco già pronto, letto con lo stesso codice.
-  const scelti = ["/tmp/uno (1).gguf", "/tmp/è due.gguf"], r = spawnSync("osascript", ["-l", "JavaScript", "-e", PANNELLO.replace(attiva, "").replace("p.runModal == 1", "true").replace("p.URLs.js", `$([${scelti.map(x => `$.NSURL.fileURLWithPath(${JSON.stringify(x)})`)}]).js`), "t", ""], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); assert.deepEqual(r.stdout.trim().split("\n"), scelti);
+  const scelti = ["/tmp/uno (1).gguf", "/tmp/è due.gguf"], r = spawnSync("osascript", ["-l", "JavaScript", "-e", PANNELLO.replace(attiva, "").replace("p.runModal == 1", "true").replace("p.URLs.js", `$([${scelti.map(x => `$.NSURL.fileURLWithPath(${JSON.stringify(x)})`)}]).js`), "t", ""], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); assert.deepEqual(r.stdout.trim().normalize().split("\n"), scelti); // la "è" torna in due caratteri
 });
 test.after(() => setTimeout(() => process.exit(), 100));
