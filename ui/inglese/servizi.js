@@ -91,7 +91,7 @@ export default {
   "Non sta tutto nella scheda: una parte la calcola il processore": "Does not fit entirely on the graphics card: the processor computes part of it",
   "non ci sta nella memoria della scheda": "does not fit in the memory of the graphics card",
   "adatto a questo PC": "suitable for this PC",
-  "non sta tutto in memoria: una parte si legge dal disco mentre scrive, quindi è lento": "does not fit entirely in memory: part of it is read from disk while writing, so it is slow",
+  "non sta tutto in memoria: una parte si legge dal disco mentre scrive, quindi è più lento": "does not fit entirely in memory: part of it is read from disk while writing, so it is slower",
   "più grande della memoria di questo PC: scriverà lentissimo": "larger than the memory of this PC: it will write very slowly",
   "non sta tutto nella scheda: una parte la calcola il processore, quindi è lento": "does not fit entirely on the graphics card: the processor computes part of it, so it is slow",
   "normale": "normal",

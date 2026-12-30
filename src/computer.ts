@@ -57,7 +57,7 @@ export async function giudizioPc(m: Model): Promise<{ si: boolean; testo: string
 export function giudizioCon(m: Model, w: Weights, vram: number, ram: number, nostro: boolean): { si: boolean; testo: string } {
   const r = prevedi(m, w, vram, ram, nostro, false); if (!r) return { si: false, testo: tr("non ci sta nella memoria della scheda") };
   // Gli esperti che non entrano nella scheda stanno in RAM, e quelli che non entrano nemmeno lì si rileggono dal disco mentre scrive. 2 GB della scheda servono alla conversazione.
-  if (r.intero) return m.moe && w.experts - Math.max(0, vram - w.rest - 2000) > ram ? { si: true, testo: tr("non sta tutto in memoria: una parte si legge dal disco mentre scrive, quindi è lento") } : { si: true, testo: tr("adatto a questo PC") };
+  if (r.intero) return m.moe && w.experts - Math.max(0, vram - w.rest - 2000) > ram ? { si: true, testo: tr("non sta tutto in memoria: una parte si legge dal disco mentre scrive, quindi è più lento") } : { si: true, testo: tr("adatto a questo PC") };
   return m.sizeGB * 1000 > vram + ram ? { si: false, testo: tr("più grande della memoria di questo PC: scriverà lentissimo") } : { si: true, testo: tr("non sta tutto nella scheda: una parte la calcola il processore, quindi è lento") };
 }
 /** Il catalogo con il giudizio su questo computer. Se ne consiglia uno: il primo adatto per cui c'è posto sul disco. */
