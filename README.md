@@ -14,7 +14,7 @@ The interface, in the browser and in the terminal, is in English and Italian. It
 
 | | Windows | macOS |
 |---|---|---|
-| File | [Vertex-0.8.3-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.3/Vertex-0.8.3-windows.zip) | [Vertex-0.8.3-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.8.3/Vertex-0.8.3-mac.dmg) |
+| File | [Vertex-0.9.0-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.9.0/Vertex-0.9.0-windows.zip) | [Vertex-0.9.0-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v0.9.0/Vertex-0.9.0-mac.dmg) |
 | System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
 | Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
 | Memory | 16 GB of RAM | 8 GB, more is better |
