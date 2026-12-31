@@ -182,7 +182,7 @@ export default {
   "Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.": "With this model the Vertex engine closed twice in a row: for one day Vertex uses the fallback engine, about three times slower. To go back to it now: Models page, next to the model, Try again.",
   "tutto in memoria, blocchi da {0}": "all in memory, blocks of {0}",
   "{0}% degli esperti in memoria ({1} MB), blocchi da {2}": "{0}% of the experts in memory ({1} MB), blocks of {2}",
-  "La finestra di {0} token scelta nelle impostazioni qui non sta in memoria: uso {1}. Con \"Automatica\" la sceglie sempre Vertex.": "The {0} token window chosen in the settings does not fit in memory here: Vertex is using {1}. With \"Automatic\" Vertex always chooses it.",
+  "La finestra di {0} token scelta nelle impostazioni è troppo ampia per questo modello su questo computer: uso {1}. Con \"Automatica\" la sceglie sempre Vertex.": "The {0} token window chosen in the settings is too large for this model on this computer: Vertex is using {1}. With \"Automatic\" Vertex always chooses it.",
   "Con le immagini il modello è troppo grande per questo computer: servono circa {0} GB di memoria libera, ce ne sono {1}. Chiudi altri programmi o scegli un modello più piccolo.": "With images the model is too large for this computer: it needs about {0} GB of free memory and {1} GB is available. Close other programs or choose a smaller model.",
   "Il modello è troppo grande per questo computer: servono circa {0} GB di memoria libera, ce ne sono {1}. Chiudi altri programmi o scegli un modello più piccolo.": "The model is too large for this computer: it needs about {0} GB of free memory and {1} GB is available. Close other programs or choose a smaller model.",
   "Il motore non riesce a stimare la memoria di questo modello.": "The engine cannot estimate the memory this model needs.",
@@ -235,4 +235,10 @@ export default {
   "esperti {0} MB": "experts {0} MB",
   "tutto in memoria": "all in memory",
   "Da condividere: {0}, {1} GB ({2} MB per il motore), macOS {3}, {4}, {5}, finestra {6}, {7}, blocchi {8}: scrive a {9} e {10} token/s, legge a {11}, swap {12} MB": "To share: {0}, {1} GB ({2} MB for the engine), macOS {3}, {4}, {5}, context window {6}, {7}, blocks {8}: writes at {9} and {10} tokens/s, reads at {11}, swap {12} MB",
+  // server.ts, agenti
+  "Ci sono agenti al lavoro: aspetta che finiscano, oppure fermali.": "Agents are at work: wait for them to finish, or stop them.",
+  "Per avviare un agente scrivi @nome e il compito, per esempio: @revisore controlla src/a.js": "To start an agent write @name and the task, for example: @reviewer check src/a.js",
+  "Questo agente ha già finito.": "This agent has already finished.",
+  "**Agente {0}**": "**Agent {0}**",
+  "In attesa dell'agente: con questo modello lavorano uno alla volta": "Waiting for the agent: with this model they work one at a time",
 };

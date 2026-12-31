@@ -32,5 +32,5 @@ test("memoria unica: due punti di ritorno sotto i 24 GB, quattro sopra e su Wind
 });
 test("motori: vale il più recente, anche fra quelli portati dal programma, e non quelli prima delle misure", () => {
   const d = path.join(TMP, "motori"), metti = (p: string) => { fs.mkdirSync(path.join(d, p), { recursive: true }); fs.writeFileSync(path.join(d, p, sistema.server), ""); }, quale = () => newest(/^vertex-\d+$/, x => ({ label: x }), [path.join(d, "dati"), path.join(d, "manca"), path.join(d, "app")])?.label;
-  assert.equal(quale(), undefined); metti("dati/vertex-1"); assert.equal(quale(), undefined); metti("dati/vertex-8"); metti("app/vertex-10"); fs.mkdirSync(path.join(d, "app/vertex-11"), { recursive: true }); assert.equal(quale(), "vertex-10"); metti("dati/vertex-12"); assert.equal(quale(), "vertex-12");
+  assert.equal(quale(), undefined); metti("dati/vertex-1"); assert.equal(quale(), undefined); metti("dati/vertex-108"); metti("app/vertex-110"); fs.mkdirSync(path.join(d, "app/vertex-111"), { recursive: true }); assert.equal(quale(), "vertex-110"); metti("dati/vertex-112"); assert.equal(quale(), "vertex-112");
 });

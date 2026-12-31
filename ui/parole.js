@@ -1,7 +1,7 @@
 // Parole usate allo stesso modo nel browser e nel terminale.
 import { decFisso, dopo, locale, tr } from "./lingua.js";
 export const num = n => Math.round(n).toLocaleString(locale(), { useGrouping: "always" });
-const LABEL = { list: dopo("Elenca i file"), search: dopo("Cerca"), read: dopo("Legge"), edit: dopo("Modifica"), write: dopo("Scrive"), run: dopo("Esegue"), web_search: dopo("Cerca sul web"), web_read: dopo("Legge la pagina"), explore: dopo("Esplora"), recall: dopo("Riprende dalla memoria"), delegate: dopo("Affida a un aiutante"), mcp_find: dopo("Cerca fra gli strumenti esterni"), mcp_call: dopo("Usa") };
+const LABEL = { list: dopo("Elenca i file"), search: dopo("Cerca"), read: dopo("Legge"), edit: dopo("Modifica"), write: dopo("Scrive"), run: dopo("Esegue"), web_search: dopo("Cerca sul web"), web_read: dopo("Legge la pagina"), explore: dopo("Esplora"), recall: dopo("Riprende dalla memoria"), delegate: dopo("Agente"), mcp_find: dopo("Cerca fra gli strumenti esterni"), mcp_call: dopo("Usa") };
 export const nomeStrumento = n => LABEL[n] ? tr(LABEL[n]) : n;
 export const argText = (n, a = {}) => n === "mcp_call" ? `${a.name || ""} ${testoArgomenti(a.arguments)}`.trim() : String(a.path ?? a.command ?? a.query ?? a.url ?? a.regex ?? a.pattern ?? a.question ?? a.task ?? a.names ?? (a.id ? tr`n. ${a.id}` : LABEL[n] ? "" : testoArgomenti(a))).replace(/\s+/g, " ").slice(0, 300);
 const testoArgomenti = a => { try { const o = typeof a === "string" ? JSON.parse(a) : a || {}; return Object.values(o).map(v => typeof v === "string" ? v : JSON.stringify(v)).join(", ").slice(0, 200); } catch { return String(a).slice(0, 200); } };
@@ -15,6 +15,8 @@ export const CONFERME = [
   { v: 3, nome: dopo("Piano"), corto: dopo("piano"), nota: dopo("legge e propone, non modifica nulla") },
   { v: 2, nome: dopo("Senza conferme"), corto: dopo("senza conferme"), nota: dopo("esegue anche i comandi: usalo solo in cartelle di prova") },
 ];
+/** Le finestre che si possono scegliere. 0: decide Vertex. Le ultime due servono ai progetti grandi, e il motore le riduce se la memoria non basta. */
+export const FINESTRE = [[0, dopo("la più ampia che non rallenta il modello")], ...[8192, 16384, 32768, 65536, 131072].map(x => [x, ""]), [262144, dopo("le prestazioni potrebbero scendere")], [524288, dopo("le prestazioni potrebbero scendere")]];
 export const RAGIONAMENTO = [["minimo", dopo("Minimo"), dopo("risponde subito")], ["normale", dopo("Normale"), dopo("ragiona se serve")], ["alto", dopo("Alto"), dopo("ragiona a lungo, più lento")]];
 export const spazio = e => e.did === "riassunto" ? tr`Ho riassunto i messaggi più vecchi: da ${num(e.before)} a ${num(e.after)} token` : e.did === "appunti" ? tr`Ho trasformato in appunti i passaggi già fatti: da ${num(e.before)} a ${num(e.after)} token` : tr`Ho tolto dal contesto i testi già usati: da ${num(e.before)} a ${num(e.after)} token`;
 /** Quando è successo, detto come lo direbbe una persona. */
@@ -30,6 +32,17 @@ export function esitoBreve(n, x = "", err) {
 }
 /** I file nominati con @ in un messaggio. Se il nome ha degli spazi va fra virgolette: @"verbale di marzo.docx". */
 export const nominati = t => [...t.matchAll(/(?:^|\s)@(?:"([^"\n]+)"|([^\s@"]+))/g)].map(m => m[1] || m[2].replace(/[.,;:!?)]+$/, "")).filter(Boolean);
+/** Nomi che valgono sempre, in tutte e due le lingue, per un agente senza un mestiere preciso e per quelli di serie. */
+export const ALIAS = [["agente", "agente"], ["agent", "agente"], ["revisore", "revisore"], ["reviewer", "revisore"], ["collaudatore", "collaudatore"], ["tester", "collaudatore"], ["ricercatore", "ricercatore"], ["researcher", "ricercatore"], ["redattore", "redattore"], ["writer", "redattore"]].map(([nome, id]) => ({ id, nome, da: "alias" }));
+export const nomeAgente = a => a.da === "progetto" ? a.id.replace("progetto:", "") : a.da === "mio" ? a.id : a.nome.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-");
+/** L'agente che il modello ha nominato, scritto come lo conosce l'utente. */
+export const chiE = (agenti, chiave) => { const k = String(chiave || "").trim().toLowerCase().replace(/^@/, ""); return (k && agenti.find(a => a.id === k || a.id === "progetto:" + k || a.nome.toLowerCase() === k || nomeAgente(a) === k)?.nome) || tr("Agente"); };
+/** "@revisore controlla a.js" avvia un agente. Più righe che cominciano con @nome ne avviano più di uno, insieme. undefined: è un messaggio normale (anche "@file.js che cosa fa?"). */
+export function lanci(testo, agenti) {
+  const per = new Map(); for (const a of [...agenti, ...ALIAS]) if (!per.has(nomeAgente(a))) per.set(nomeAgente(a), a.id); const out = [];
+  for (const r of testo.trim().split("\n")) { const m = /^\s*(?:[-*]\s+)?@([\w-]+)(?=[\s:,]|$)[\s:,]*(.*)$/.exec(r), id = m && per.get(m[1].toLowerCase()); if (id) out.push({ agente: id, compito: m[2] }); else if (!out.length) return undefined; else out.at(-1).compito += "\n" + r; }
+  return out.length ? out.map(x => ({ ...x, compito: x.compito.trim() })) : undefined;
+}
 export const conChiocciola = f => /\s/.test(f) ? `@"${f}"` : "@" + f;
 /** Il nome che si sta scrivendo dopo la chiocciola, con il punto in cui comincia. */
 export const staNominando = t => { const m = /(?:^|\s)(@(?:"([^"\n]*)|([^\s@"]*)))$/.exec(t); return m && { q: m[2] ?? m[3] ?? "", da: t.length - m[1].length }; };

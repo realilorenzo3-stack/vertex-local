@@ -29,7 +29,7 @@ export async function openLms(o: Open): Promise<Backend> {
   if (!inst) { const r = await h.json("/api/v1/models/load", { model: m.key, context_length: o.ctx, echo_load_config: true }, o.signal); inst = { id: r.instance_id }; ctx = r.load_config?.context_length || o.ctx; ours = true; }
   let open = true; const levels: string[] = m.capabilities?.reasoning?.allowed_options || [];
   return {
-    label: "LM Studio", ctx, modelName: inst.id, alive: () => open, caps: { slots: false, tokenize: false, grammar: true, levels: levels.map(x => x === "off" ? "none" : x), effort: levels.length > 0, resize: true },
+    label: "LM Studio", ctx, separate: true, modelName: inst.id, alive: () => open, caps: { slots: false, tokenize: false, grammar: true, levels: levels.map(x => x === "off" ? "none" : x), effort: levels.length > 0, resize: true },
     chat: (b, s) => h.raw("/v1/chat/completions", b, s), stop: async () => { open = false; if (ours) await h.json("/api/v1/models/unload", { instance_id: inst.id }).catch(() => {}); }, kill: () => { open = false; },
   };
 }
@@ -47,7 +47,7 @@ export async function openServer(o: Open): Promise<Backend> {
   // llama-server si riconosce da /props: in quel caso il conteggio dei token è esatto.
   const props = await h.json("/props", undefined, AbortSignal.timeout(1500)).catch(() => null), native = !!props?.default_generation_settings; let open = true;
   return {
-    label: s.name, ctx: s.ctx || props?.default_generation_settings?.n_ctx || ctxOf((j.data || []).find((m: any) => m.id === o.model.path)) || 8192, modelName: o.model.path, alive: () => open,
+    label: s.name, ctx: s.ctx || props?.default_generation_settings?.n_ctx || ctxOf((j.data || []).find((m: any) => m.id === o.model.path)) || 8192, separate: true, modelName: o.model.path, alive: () => open,
     caps: { slots: false, tokenize: native, grammar: false, levels: props?.chat_template_caps?.reasoning_effort_levels || [], effort: native, resize: true },
     chat: (b, sig) => h.raw("/v1/chat/completions", b, sig), ...(native ? { count: async (t: string) => (await h.json("/tokenize", { content: t })).tokens.length } : {}), stop: async () => { open = false; }, kill: () => { open = false; },
   };

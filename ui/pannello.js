@@ -20,8 +20,9 @@ const disegna = prova(async () => {
   }
   const id = S.cur?.chat.id, l = id ? await api("GET", `chats/${id}/diff`) : []; if (vista !== "file" || id !== S.cur?.chat.id) return; p.replaceChildren(testa, ...(l.length ? l.map((d, i) => el("details.modifica", { open: i < 3 }, el("summary", el("code", d.path), el("span.piu", "+" + d.add), el("span.meno", "−" + d.del), d.state === "modificato" ? null : el("span.tenue", { nuovo: tr("nuovo"), eliminato: tr("eliminato") }[d.state] || tr(d.state))), differenze(d.rows, d.path), d.more ? el("p.tenue", tr`Altre ${num(d.more)} righe non mostrate`) : null)) : [el("p.tenue", conf().workspace ? tr("In questa chat nessun file è cambiato.") : tr("Qui compaiono i file cambiati dal modello, riga per riga. Serve una chat con una cartella."))]));
 });
-export async function annullaDa(turno, riapri) {
-  if (!await sicuro(tr("Annullare le modifiche?"), tr("I file tornano com'erano prima di questo messaggio. Si annullano anche le modifiche dei messaggi successivi."), tr("Annulla le modifiche"))) return; const r = await api("POST", `chats/${S.cur.chat.id}/undo`, { turn: turno });
+/** agente: solo le modifiche fatte da lui. */
+export async function annullaDa(turno, riapri, agente) {
+  if (!await sicuro(tr("Annullare le modifiche?"), agente ? tr("I file cambiati da questo agente tornano com'erano prima. Le altre modifiche restano.") : tr("I file tornano com'erano prima di questo messaggio. Si annullano anche le modifiche dei messaggi successivi."), tr("Annulla le modifiche"))) return; const r = await api("POST", `chats/${S.cur.chat.id}/undo`, { turn: turno, solo: !!agente });
   avviso(r.skipped.length ? (r.done.length ? tr`Riportati a prima: ${r.done.length}.` + " " : "") + tr`Lasciati com'erano, perché cambiati da te nel frattempo, troppo grandi o aperti in un altro programma: ${r.skipped.join(", ")}` : r.done.length === 1 ? tr("1 file riportato a prima") : tr`${r.done.length} file riportati a prima`); await riapri();
 }
 quando("uso", carota); quando("chat", () => { if (aperto()) disegna(); }); quando("fine", () => { if (aperto() && vista === "file") disegna(); });

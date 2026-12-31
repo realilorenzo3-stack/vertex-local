@@ -35,7 +35,7 @@ const accendiGuardia = () => { const p = spawn("powershell.exe", ["-NoProfile", 
  *  Ripetere più volte "in primo piano" non serve e toglie la tastiera alla finestra: provato il 30/12/2026. */
 const scegli = (finestra: string, esito: string, signal?: AbortSignal) => new Promise<string>((ok, no) => execFile("powershell.exe", ["-NoProfile", "-STA", "-Command", UTF8 + "Add-Type -AssemblyName System.Windows.Forms; $o=New-Object Windows.Forms.Form -Property @{TopMost=$true}; " + finestra + "; if($d.ShowDialog($o) -eq 'OK'){" + esito + "}"], { windowsHide: true, encoding: "utf8", signal }, (e, o) => e ? no(e) : ok(o.trim())));
 export const windows: Sistema = {
-  nome: "Windows, PowerShell", shell: "PowerShell", server: "llama-server.exe", gruppo: false, motoreDa: 7, unificata: false, finestraMax: Infinity,
+  nome: "Windows, PowerShell", shell: "PowerShell", server: "llama-server.exe", gruppo: false, motoreDa: 11, unificata: false, finestraMax: Infinity,
   lingua: () => Intl.DateTimeFormat().resolvedOptions().locale,
   versione: `Windows ${+os.release().split(".")[2] >= 22000 ? 11 : 10} (${os.release()})`, librerie: ["cublas64_13.dll", "cublasLt64_13.dll"], pezzi: ["ggml.dll", "ggml-base.dll", "ggml-cuda.dll", "llama.dll", "llama-common.dll", "llama-server-impl.dll", "mtmd.dll", "cudart64_13.dll", "cublas64_13.dll", "cublasLt64_13.dll"],
   dati: path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Vertex"),

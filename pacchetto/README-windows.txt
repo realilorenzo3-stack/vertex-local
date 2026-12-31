@@ -1,4 +1,4 @@
-VERTEX {{VERSIONE}}, early test version for Windows
+VERTEX {{VERSIONE}} for Windows
 (Le stesse istruzioni in italiano, piu' complete, sono in LEGGIMI.txt)
 
 Vertex runs large AI models on your own PC. No account, no cost. What you write stays on the computer.

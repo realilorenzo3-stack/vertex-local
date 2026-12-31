@@ -20,6 +20,7 @@ test("chi chiede solo una spiegazione non si ritrova i file cambiati", async () 
   fs.writeFileSync(f("s.js"), "uno\n"); const c = mk({ auto: 1 }), ev = await go(c, "Fammi un riassunto delle ultime modifiche", [{ text: dice }, { calls: [["write", { path: "s.js", content: "rovinato\n" }]] }, { text: "ok" }]); assert.equal(leggo("s.js"), "uno\n"); assert.ok(!ev.find(e => e.t === "fine").nulla);
 });
 test("un saluto al posto del lavoro: la richiesta si ripete una volta", async () => {
+  (await import("../src/context.ts")).sordi.add((await A.modelFor("")).id); // un modello che ignora l'obbligo di usare uno strumento: con gli altri questo non succede più
   const s = A.soloDetto, q = "In saluto.js cambia Ciao in Buongiorno."; for (const t of ["Ciao! Come posso aiutarti oggi? 😊", "Ciao! Sono Vertex, il tuo assistente. Cosa posso fare per te oggi?", "Ciao! 👋 Sono Vertex, un assistente per lo sviluppo di software. Sono pronto ad aiutarti.", "Hello! How can I help you today?"]) assert.equal(s(q, t), "saluto", t); for (const [a, b] of [["Ciao!", "Ciao! Come posso aiutarti?"], [q, "Ciao in saluto.js non c'è: il file contiene solo Salve."], [q, "Buongiorno c'è già in saluto.js, quindi non serve cambiarlo."]]) assert.equal(s(a, b), "", b);
   fs.writeFileSync(f("saluto.js"), "Ciao\n"); const c = mk(), ev = await go(c, q, [{ text: "Ciao! Come posso aiutarti oggi?" }, { calls: [["edit", { path: "saluto.js", old: "Ciao", new: "Buongiorno" }]] }, { text: "Fatto." }]); assert.equal(leggo("saluto.js"), "Buongiorno\n"); assert.ok(!ev.find(e => e.t === "fine").nulla); assert.ok(store.rows(c.id).some(r => /cambia Ciao in Buongiorno.*Falla adesso/.test(r.sent)));
 });
@@ -27,7 +28,7 @@ test("una richiesta interna rimasta vuota si ripete una volta sola", async () =>
   await go(mk(), "ciao", [{ text: "ciao" }]); const chiedi = (s: any[], x: any = {}) => { script = s; return A.engine.generate({ messages: [{ role: "user", content: "appunti" }], effort: "minimo", maxTokens: 500, ...x }); };
   assert.equal((await chiedi([{ text: "" }, { text: "ecco gli appunti" }], { pensa: 200 })).content, "ecco gli appunti"); assert.equal((await chiedi([{ text: "" }, { text: "" }, { text: "di troppo" }], { pensa: 200 })).content, ""); assert.equal(script.length, 1); assert.equal((await chiedi([{ text: "" }, { text: "di troppo" }])).content, "", "nella chat normale non si ripete");
 });
-test("un aiutante che ripete la stessa modifica viene fermato", async () => {
+test("un agente che ripete la stessa modifica viene fermato", async () => {
   fs.writeFileSync(f("r.txt"), "x\n"); const stessa = { calls: [["edit", { path: "r.txt", old: "x\n", new: "x\ny\n" }]] }, c = mk({ team: 1 }); await go(c, "affida", [{ calls: [["delegate", { task: "aggiungi y" }]] }, ...Array(12).fill(stessa), { text: "resoconto" }, { text: "ok" }]);
   const n = leggo("r.txt").split("y").length - 1; assert.ok(n <= 3, n + " aggiunte uguali");
 });

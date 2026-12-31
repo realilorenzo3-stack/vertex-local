@@ -71,11 +71,13 @@ Velocità sul PC di riferimento (RTX 5060 da 8 GB, 16 GB di RAM). Per i Mac vale
 
 | Modello | Nome per `modelli scarica` | Scrive | Legge | Finestra |
 |---|---|---|---|---|
-| Qwen4 35B A3B | `qwen4` | 47-78 token/s | 1.700 token/s | 131.072 |
+| Qwen4 35B A3B | `qwen4` | 47-78 token/s | 1.900 token/s | 131.072 |
 | Inkling 2 Mini | `inkling` | 56-70 | 1.470 | 65.536 |
 | Gemma 4 26B A4B | `gemma26` | 47-90 | 550 | 65.536 |
 | Ternary Bonsai 2.5 27B | `bonsai` | 54-110 | 700 | 32.768 |
 | Qwen3.8 27B, UD-Q2_K_XL (se ce l'hai già) | | 8-11 | 490 | 16.384 |
+
+**Per i progetti grandi la finestra può essere più ampia**: fino a 524.288 token con Qwen4 e 262.144 con Inkling. Si sceglie in **Impostazioni**, **Finestra di contesto**, o con `/finestra 524288` nel terminale. Non è mai automatica, perché le prestazioni potrebbero scendere e si perde un po' di precisione: vedi [sotto](#finestra-per-i-progetti-grandi).
 
 Bonsai è Qwen3.8 27B con i pesi compressi a tre valori: dieci volte più veloce del file Q2_K_XL, ma meno fedele, soprattutto in italiano. Per scrivere bene in italiano scegli Gemma 4 26B o Qwen4; per codice e calcoli Bonsai va bene. Tutti questi modelli leggono le immagini.
 
@@ -103,12 +105,35 @@ Prima di usarli chiudi i programmi pesanti: servono quasi tutta la RAM e la sche
 - **`@file`** nel messaggio allega un file della cartella. **`/`** apre i comandi. **Ctrl+K** (⌘K su Mac) cerca chat e azioni.
 - **Mentre risponde** puoi già scrivere il messaggio dopo: parte alla fine. Puoi anche riscrivere un messaggio vecchio, o continuare da lì in una copia.
 
-## Agenti, comandi, aiutanti, connessioni
+### Finestra per i progetti grandi
+La finestra è quanto testo il modello tiene davanti in una volta: file, documenti, chat. Di serie la sceglie Vertex, e va bene quasi sempre. Per un progetto grande puoi portarla a 262.144 o 524.288 token.
+
+Misure con Qwen4 35B sul PC di riferimento (scheda da 8 GB). La prima colonna è la finestra che sceglie Vertex.
+
+| | 131.072 | 262.144 | 524.288 |
+|---|---|---|---|
+| Scrive, chat breve | 74 token/s | 68 | 59 |
+| Scrive, con 37.000 token in memoria | 70 | 69 | 52 |
+| Legge un testo nuovo | 2.190-2.270 token/s | 1.720-2.150 | 1.340-1.770 |
+| Con la finestra piena | 106.000 token: scrive a 66 | 236.000 token: scrive a 59 | 491.000 token: scrive a 41 |
+
+Riempirla tutta richiede circa 2 minuti con 262.144 token e 6 con 524.288, solo la prima volta. A 524.288, se la RAM libera è poca, la lettura scende a circa 730 token/s. Dopo, ogni domanda parte in meno di un secondo, e la chat si riprende dal disco in 20-30 secondi.
+
+- Vale per tutte le chat. Il modello si ricarica al messaggio dopo.
+- Se la memoria non basta, o il modello non ci arriva, Vertex usa la più ampia possibile e lo scrive nella chat. Con una scheda da 8 GB, 524.288 token vogliono la scheda quasi libera: chiudi giochi e programmi di grafica.
+- Oltre 131.072 token il contesto è compresso a 4 bit invece di 8. La perdita misurata è piccola, ma c'è.
+- Una chat lunga occupa spazio anche sul disco: 2,4 GB con 300.000 token.
+
+## Agenti, comandi, connessioni
 Tutto spento finché non lo accendi in una chat: una chat normale manda al modello gli stessi token di prima.
 
-- **Agenti**: istruzioni e strumenti per un lavoro preciso. Di serie: Revisore, Collaudatore, Ricercatore, Redattore. Se ne creano dalla pagina **Agenti e comandi**, oppure come file di testo in `.vertex/agenti`. Valgono anche quelli scritti per Claude Code in `.claude/agents`.
+- **Agenti**: lavorano per conto loro, con il contesto vuoto, e nella chat torna solo il resoconto. Partono in due modi.
+  - *Li avvia il modello*: accendi **Agenti** sotto la casella (nel terminale `/agenti acceso`). Quando un lavoro ha più parti il modello le affida ad agenti diversi, controlla i resoconti e risponde.
+  - *Li avvii tu*: scrivi `@agente` e il compito. Una riga per ogni agente ne fa partire diversi. Intanto puoi continuare a parlare con il modello. Non serve accendere nulla.
+
+  Di ognuno vedi che cosa sta facendo, puoi fermarlo e puoi annullare solo le sue modifiche. Di serie: Agente, Revisore, Collaudatore, Ricercatore, Redattore. Altri se ne creano dalla pagina **Agenti e comandi**, oppure come file di testo in `.vertex/agenti`. Valgono anche quelli scritti per Claude Code in `.claude/agents`.
+- **Agenti insieme** (nelle impostazioni): di serie decide Vertex. Il modello è uno solo e la velocità si divide: con Qwen4 35B, su una scheda da 8 GB, lavorano fino a quattro insieme e in tutto si scrive fino a una volta e mezza più in fretta. Con Inkling e Gemma il totale non cresce, quindi lavorano uno alla volta. Puoi scegliere tu il numero, ma ognuno avrà meno finestra.
 - **Comandi**: messaggi già scritti, che si richiamano con `/nome`. Di serie `/spiega`, `/revisiona`, `/commit`.
-- **Aiutanti** (in **Altro**): il modello può affidare un lavoro a un aiutante che parte con il contesto vuoto e riporta solo le conclusioni. Lavorano uno alla volta, perché il modello è uno solo: fanno risparmiare contesto, non tempo.
 - **Connessioni**: strumenti di altri programmi con il protocollo MCP, aggiunti dalla pagina **Connessioni**. Se sono tanti, il modello riceve solo i nomi e chiede le istruzioni quando servono. Ogni uso chiede conferma, finché non scegli "Sempre".
 - **Accesso per altri programmi** (nelle impostazioni, spento): editor e script di questo computer usano il modello come un server OpenAI, su `http://127.0.0.1:47800/v1`.
 

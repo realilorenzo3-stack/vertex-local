@@ -33,6 +33,7 @@ export default {
   "\n\n[Si ripeteva: riprovo]\n\n": "\n\n[It was repeating itself: trying again]\n\n",
   "Il modello si ripeteva, riprovo": "The model was repeating itself, trying again",
   "Continuo la risposta": "Continuing the answer",
+  "Rispondeva senza aprire i file: glieli faccio guardare": "It was answering without opening the files: making it look at them",
   "Verifico: {0}": "Checking: {0}",
   "Nessun file è cambiato: chiedo di applicare la modifica": "No file changed: asking the model to apply the edit",
   // context.ts
@@ -45,4 +46,7 @@ export default {
   "Scrivi il testo del comando.": "Enter the text of the command.",
   // testo.ts
   "Il disco è pieno: Vertex non riesce a salvare. Libera qualche GB e riprova.": "The disk is full: Vertex cannot save. Free a few GB and try again.",
+  // squadra.ts, agent.ts
+  "Aspetto che gli agenti finiscano: serve ricaricare il motore": "Waiting for the agents to finish: the engine has to be reloaded",
+  "Ci sono già {0} agenti al lavoro: aspetta che finiscano.": "{0} agents are already at work: wait for them to finish.",
 };

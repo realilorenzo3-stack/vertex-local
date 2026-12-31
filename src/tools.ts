@@ -11,7 +11,7 @@ import { extract, focus, htmlText, numeriPagina } from "./docs.ts";
 import { avvia } from "./processo.ts";
 import { estraneo, leggi, nonTesto, scrivi, type Codifica } from "./testo.ts";
 import { applyEdit, comeIlFile, syntax } from "./edit.ts";
-import { agente, agenti } from "./agenti.ts";
+import { agente, agenti, menzione } from "./agenti.ts";
 import { attivi, mcpTools } from "./mcp.ts";
 import { globOk, projectFiles, searchSafe, spread } from "./search.ts";
 import { linguaChat, pm } from "./lingua.ts";
@@ -36,14 +36,14 @@ export const MEMORY_TOOLS = [
   fn("recall", "Get back text that was removed from this chat, by id or by search words", { id: "integer", query: "string" }, []),
 ];
 export const toolsFor = (workspace: string, web: boolean) => [...(workspace ? FILE_TOOLS : []), ...(web ? WEB_TOOLS : []), ...(workspace || web ? MEMORY_TOOLS : [])];
-/** Affidare un lavoro intero a un aiutante con il contesto vuoto. Entra solo nelle chat in cui lo si attiva. */
-const delegate = (workspace: string, permessi: string[]) => fn("delegate", `Give one self-contained job to a helper that starts with an empty context and can use the same tools. Describe the job completely: files, goal, how to check. Only its report comes back. agent (optional): ${agenti(workspace).filter(a => (a.da !== "progetto" || a.descrizione) && (!a.strumenti?.length || a.strumenti.some(n => n !== "explore" && n !== "recall" && permessi.includes(n)))).slice(0, 12).map(a => a.da === "base" && linguaChat() === "en" ? a.nome.toLowerCase() : a.id.replace("progetto:", "")).join(", ")}`, { task: "string", agent: "string" }, ["task"]);
+/** Affidare un lavoro intero a un agente con il contesto vuoto. Più chiamate nello stesso messaggio lavorano insieme. Entra solo nelle chat in cui lo si attiva. */
+const delegate = (workspace: string, permessi: string[]) => fn("delegate", `Start a sub-agent on one self-contained job. It has an empty context and the same tools. Describe the job completely: files, goal, how to check. Only its report comes back. Several calls in the same message run at the same time. agent (optional): ${agenti(workspace).filter(a => a.id !== "agente" && (a.da !== "progetto" || a.descrizione) && (!a.strumenti?.length || a.strumenti.some(n => n !== "explore" && n !== "recall" && permessi.includes(n)))).slice(0, 12).map(a => menzione(a) + (a.descrizione ? ` (${a.descrizione.length > 90 ? a.descrizione.slice(0, 88).trimEnd() + "…" : a.descrizione})` : "")).join(", ")}`, { task: "string", agent: "string" }, ["task"]);
 export interface Kit { workspace: string; web: number | boolean; agent?: string; mcp?: string; team?: number | boolean; /** Per un aiutante: gli strumenti della chat da cui parte. Non può averne altri. */ permessi?: string[]; lingua?: string }
 /** Gli strumenti di una chat: quelli di base, ridotti a quelli dell'agente scelto, più quelli esterni che l'utente ha attivato. */
 export function toolsOf(c: Kit, aiutante = false): any[] {
   const a = agente(c.agent || "", c.workspace), vuole = a?.strumenti, web = !!c.web || !!vuole?.some(n => n.startsWith("web_")), nomi = (l: any[]) => l.map(t => t.function.name as string);
   let l: any[] = toolsFor(c.workspace, web); if (vuole) l = l.filter(t => vuole.includes(t.function.name)); if (aiutante) l = l.filter(t => t.function.name !== "recall" && t.function.name !== "explore");
-  if (c.permessi) l = l.filter(t => c.permessi!.includes(t.function.name)); if (c.workspace && c.team && !aiutante) l.push(delegate(c.workspace, nomi(l))); return vuole && !vuole.length ? l : [...l, ...mcpTools(attivi(c))];
+  if (c.permessi) l = l.filter(t => c.permessi!.includes(t.function.name)); const ext = vuole && !vuole.length ? [] : mcpTools(attivi(c)); if (c.team && !aiutante && (l.length || ext.length)) l.push(delegate(c.workspace, nomi(l))); return [...l, ...ext];
 }
 /** Chiave per ciò che il template aggiunge a questi strumenti. */
 export const pesoDi = (tools: any[]) => tools.length ? JSON.stringify(tools).length : 0;

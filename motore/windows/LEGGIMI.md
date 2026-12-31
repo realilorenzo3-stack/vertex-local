@@ -1,6 +1,6 @@
 # Motore di Vertex per Windows
 
-È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 8.200 righe aggiunte in 77 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
+È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 9.600 righe aggiunte in 86 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
 
 - **a esperti** (Qwen4 35B A3B, Inkling 2 Mini, Gemma 4 26B A4B, Nemotron 3.5 Bolt 74B, Qwen3.8 Flash-Next): la scheda tiene gli esperti più usati e ne scambia pochi alla volta;
 - **27B** (Qwen3.8 27B e la sua versione ternaria Bonsai): sta tutto sulla scheda, o quasi, e le bozze sono nello stesso file;
@@ -29,11 +29,16 @@ Vertex lo usa solo per questi modelli, dove è stato misurato. Per gli altri usa
 | RAM restituita | Quando la RAM libera scende sotto 2 GB, le pagine del file del modello tornano a Windows |
 | Poca RAM libera (dalla 9) | Se all'avvio la RAM non basta per la scorta normale, il motore non ci rinuncia più: smette di prestare agli esperti la memoria del blocco di lettura e tiene in RAM solo 192 esperti per gruppo, il resto si legge dal file. Con Inkling e circa 4,6 GB liberi scrive a 15-29 token/s invece di 7. Sotto i 4 GB circa ci rinuncia ancora, e Vertex avvisa |
 | Tetto alla memoria bloccata | Windows ne concede circa metà della RAM. Il motore resta sotto, e se viene rifiutata riprova con meno copie |
-| File staccato dalla memoria | Se il file del modello è mappato in memoria, o anche solo aperto nel modo normale dopo una lettura, Windows controlla la sua cache a ogni lettura diretta e la velocità scende da 1,9 a 0,8 GB/s. Il motore copia ciò che gli serve, stacca il file e tiene aperti solo i canali senza cache. La tabella delle parole e la tabella n-gram di Flash-Next (27 GB) si leggono a righe, quando servono. Solo per Nemotron, Flash-Next e i modelli densi: gli altri leggono poco dal disco |
+| File staccato dalla memoria | Se il file del modello è mappato in memoria, o anche solo aperto nel modo normale dopo una lettura, Windows controlla la sua cache a ogni lettura diretta e la velocità scende da 1,9 a 0,8 GB/s. Il motore copia ciò che gli serve, stacca il file e tiene aperti solo i canali senza cache. La tabella delle parole e la tabella n-gram di Flash-Next (27 GB) si leggono a righe, quando servono. Per Nemotron, Flash-Next e i modelli densi, e dalla 11 anche per Qwen4 |
 | Lettura anticipata dal file (Nemotron) | Con i testi lunghi servono quasi tutti gli esperti, quindi si sa già quali arriveranno dal file: 8 lettori li prendono in ordine mentre la scheda calcola, in 512 MB di RAM presi per il blocco e restituiti dopo |
 | Lettura anticipata per previsione (Flash-Next e Nemotron) | Mentre il modello scrive, gli esperti che stanno solo nel file si leggono dal disco prima che servano. A ogni livello la scheda applica lo smistatore del livello **dopo** allo stato di adesso: indovina circa 7 esperti mancanti su 10. Li scrive in memoria condivisa e un thread li legge mentre la scheda calcola. Le richieste vere passano sempre davanti alle previsioni. Una previsione sbagliata costa una lettura e non cambia il testo. Accesa solo se almeno 2 GB di esperti stanno solo nel file: con Qwen4 costava il 5% senza dare nulla |
 | Dal disco alla scheda senza copie (Flash-Next e Nemotron) | Un esperto letto dal file non passa più da una riga della scorta in RAM: la scheda lo prende direttamente dalla memoria in cui è arrivato. Risparmia 0,3 ms per esperto |
 | Gruppi per grandezza (Nemotron) | Gli esperti hanno grandezze diverse da uno strato all'altro: ogni gruppo di strati ha la sua misura, e almeno il posto per gli esperti che servono a un blocco da 8 token |
+| Finestra fino a 524.288 token (Qwen4, dalla 10) | Tre memorie di lavoro crescevano con la finestra e sono diventate piccole. **L'attenzione**: ogni fetta di 8 token legge al massimo 18.432 righe del contesto, ma il contesto compresso veniva preparato tutto, 1 GB per volta. Ora si copiano solo le righe elencate, poche fette per giro (`fattn-rows.cuh`). **L'indice**: i punteggi dei blocchi si calcolano a gruppi di token. **La maschera** dell'indice: due numeri per token al posto di una casella per ogni blocco e token (256 MB ogni 1.024 token). Il risultato è identico, bit per bit, finché basta un giro solo |
+| Tabella n-gram letta a righe (Qwen4, dalla 11) | Per ogni token servono 16 righe da 72 byte, sparse in una tabella da 11 GB. Dal file mappato Windows ne porta circa 10.000 al secondo, e per ognuna tiene in RAM una pagina da 4 KiB: era questo a rallentare la lettura di un testo mai visto. Ora il file si stacca dalla memoria anche con Qwen4 e le righe si leggono senza passare dalla cache di Windows, 256 richieste insieme: 85-92.000 al secondo. Le ultime 524.288 restano in una memoria compatta da 45 MB, e quelle del blocco dopo si leggono mentre la scheda calcola quello di adesso (`llama-table.cpp`) |
+| Scaffale (dalla 11) | Con una finestra molto ampia restano pochi esperti in VRAM, e Windows ne lascia bloccare solo una parte in RAM: gli altri si rileggevano dal file a ogni blocco. Se la RAM libera basta per tutti, ora aspettano in memoria normale. O tutti o nessuno: se non bastasse, il motore lavora come prima |
+| Banchina (dalla 11) | Dalla memoria normale alla scheda la copia va a metà velocità. Un thread porta gli esperti dei prossimi livelli in una piccola memoria bloccata (48-128 MB), nell'ordine in cui li ha chiesti il blocco precedente, e da lì partono a velocità piena |
+| Molte copie con una chiamata (dalla 11) | Un blocco grande sposta migliaia di esperti, e su Windows ogni chiamata al driver costa circa 25 microsecondi. Ora partono a gruppi (`cudaMemcpyBatchAsync`) |
 
 L'idea di far calcolare al processore gli esperti mancanti, con la scheda che lo chiama direttamente, viene da PolyStrata (licenza MIT). Il codice è scritto da zero.
 
@@ -91,6 +96,8 @@ Quanto rende dipende da quanto il testo è prevedibile: molto con il codice, men
 | `VERTEX_TRANSIT` | Posti in memoria per gli esperti che vanno dal disco alla scheda senza copie (32, 0 per spegnere tutto, previsione compresa) |
 | `VERTEX_GIOSTRA=1` | Attiva la giostra per i modelli densi. Vuole anche `GGML_OP_OFFLOAD_MIN_BATCH=1` e l'opzione `--giostra N`, i MiB fissi in VRAM |
 | `VERTEX_GIOSTRA_RAM_MIB`, `_MARGINE_MIB`, `_ANELLO_MIB`, `_ANTICIPO` | RAM bloccata per i pesi, RAM da lasciare libera, memoria di passaggio per ciò che arriva dal file, pesi copiati in anticipo. Predefiniti: calcolati all'avvio |
+| `VERTEX_SHELF=0`, `VERTEX_SHELF_MARGIN_MIB` | Spegne lo scaffale; RAM che deve restare libera dopo averlo riempito (predefinito 800; con la finestra oltre 131.072 token Vertex passa 1.000, o 2.000 se il modello vede le immagini) |
+| `VERTEX_TABLE_ROWS`, `VERTEX_TABLE_AHEAD=0` | Righe della tabella n-gram tenute in memoria (predefinito 524.288, 0 per leggere dal file mappato); spegne la lettura anticipata delle righe del blocco dopo |
 | `VERTEX_CHECK=1` | Controllo: confronta ogni esperto e ogni peso della giostra, byte per byte, con il file del modello, e le tabelle veloci e compatte con quelle originali. Lento |
 
 ## Ricostruirlo
@@ -98,7 +105,7 @@ Quanto rende dipende da quanto il testo è prevedibile: molto con il codice, men
 
 L'albero si sceglie con `--spec-type draft-tree -md BOZZE.gguf --spec-draft-n-max NODI`.
 
-Dalla versione 8 il programma è uno solo per tutte le schede NVIDIA dalla GTX 16 in poi (architetture 75, 86, 89 e 120) e per i processori con AVX2, cioè dal 2013. Va veloce come quello fatto su misura (Inkling 60,9-65,2 token/s contro 60,9-65,0) e pesa 128 MB invece di 88. **È stato eseguito solo su una RTX 5060**: per le altre serie il codice c'è, ma nessuno l'ha ancora provato.
+Dalla versione 8 il programma è uno solo per tutte le schede NVIDIA dalla GTX 16 in poi (architetture 75, 86, 89 e 120) e per i processori con AVX2, cioè dal 2013. Va veloce come quello fatto su misura (Inkling 60,9-65,2 token/s contro 60,9-65,0) e pesa 128 MB invece di 88. È stato eseguito solo su una RTX 5060. **Per le altre schede il codice c'è, ma nessuno l'ha ancora provato.**
 
 Per funzionare su un altro PC gli servono anche le librerie di Microsoft (`msvcp140`, `vcruntime140`, `vcruntime140_1`, `vcomp140`), che `pacchetto/crea.mjs` mette nel pacchetto, e quelle di NVIDIA (`cublas64_13`, `cublasLt64_13`), che Vertex prende dal motore ufficiale appena scaricato.
 

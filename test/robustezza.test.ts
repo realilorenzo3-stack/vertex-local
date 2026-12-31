@@ -121,6 +121,7 @@ test("finestra piccola: un lavoro con pochi passaggi enormi continua", async () 
   const u = await C.measure(e, store.chat(c.id)!, store.rows(c.id, store.chat(c.id)!.keepFrom)); assert.ok(u.total <= u.limit, `${u.total} di ${u.limit}`); for (const m of C.toMessages(store.chat(c.id)!, store.rows(c.id))) if (m.tool_calls) for (const t of m.tool_calls as any[]) JSON.parse(t.function.arguments);
 });
 test("dice di aver cambiato un file senza farlo: glielo si fa notare una volta, poi lo si dice all'utente", async () => {
+  (await import("../src/context.ts")).sordi.add((await A.modelFor("")).id); // un modello che ignora l'obbligo di usare uno strumento: con gli altri questo non succede più
   const s = A.soloDetto;
   for (const [q, a] of [["In saluto.js cambia Ciao in Buongiorno.", "Ho aggiornato il file `saluto.js`. Ora contiene:\n\n```js\nx\n```"], ["Correggi il difetto", "Fatto! Il ciclo ora è giusto."], ["Crea il file note.md con tre idee", "Ho creato il file note.md."], ["Procedi con il piano.", "Tutto è stato applicato. Il file è stato aggiornato."], ["Rename the function in a.js", "I've renamed the function."], ["Fix the bug", "The file has been updated."]]) assert.equal(s(q, a), "detto", q);
   assert.equal(s("Correggi il ciclo", "Ecco:\n```js\nx\n```"), "codice");

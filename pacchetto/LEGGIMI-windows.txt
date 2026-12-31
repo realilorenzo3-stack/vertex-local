@@ -1,4 +1,4 @@
-VERTEX {{VERSIONE}}, versione di prova per Windows
+VERTEX {{VERSIONE}} per Windows
 
 Vertex fa girare modelli di intelligenza artificiale sul tuo PC: conversazioni, documenti, lavoro sui file. Nessun account, nessun costo. Ciò che scrivi resta sul computer.
 
@@ -31,7 +31,7 @@ Prima di caricare un modello chiudi giochi, programmi pesanti e le schede del br
 
 
 A CHE COSA FARE ATTENZIONE
-- È una versione di prova. È stata usata a fondo su un solo PC: il tuo aiuta a capire dove non funziona.
+- È stato usato a fondo su un solo PC, con una RTX 5060. Se il tuo è diverso e qualcosa non va, il tuo resoconto aiuta molto.
 - I modelli sono molto compressi e possono sbagliare. Controlla le cose importanti.
 - Se dai a Vertex una cartella, può modificarne i file ed eseguire comandi con i tuoi permessi. Ti chiede conferma prima: leggi che cosa stai per approvare.
 - Va in rete solo per scaricare motore e modelli (GitHub, Hugging Face), per le ricerche se accendi il web, e per le connessioni che aggiungi tu.

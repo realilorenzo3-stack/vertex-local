@@ -51,11 +51,12 @@ export interface Settings {
   terminale: "auto" | "chiaro" | "scuro"; // colori dell'interfaccia nel terminale: auto segue lo sfondo della finestra
   ritmo: number;            // percentuale di tempo al lavoro (100 = pieno). Più basso scalda meno: solo dove il motore lo sa fare
   api: boolean;             // interfaccia compatibile OpenAI per altri programmi del PC
+  agenti: number;           // quanti agenti lavorano insieme (0 = quanti conviene con questo modello, 1 = uno alla volta)
 }
 const DEFAULTS: Settings = {
   v: 2, model: "", ctx: 0, effort: "minimo", instructions: "", temperature: 0.7, idleMinutes: 15, kvDiskMB: 6000,
   modelDirs: [path.join(DATA, "models"), path.join(HOME, ".lmstudio", "models")], modelFiles: [], extraArgs: [],
-  lmstudio: { url: "http://127.0.0.1:1234", key: "" }, servers: [], mcp: {}, lingua: "auto", tema: "chiaro", terminale: "auto", ritmo: 100, api: false,
+  lmstudio: { url: "http://127.0.0.1:1234", key: "" }, servers: [], mcp: {}, lingua: "auto", tema: "chiaro", terminale: "auto", ritmo: 100, api: false, agenti: 0,
 };
 const FILE = path.join(DATA, "settings.json"), ROTTO = path.join(DATA, "settings-illeggibile.json");
 /** Il motore rilegge questo file ogni secondo, quindi il ritmo cambia anche a metà risposta. */
@@ -77,11 +78,13 @@ export const impostazioniRotte = (): string => { try { return Date.now() - fs.st
 const clampInt = (v: unknown, lo: number, hi: number, d: number) => {
   const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
+/** La finestra più ampia che si può chiedere. Oltre 131.072 la si sceglie solo a mano. */
+export const FINESTRA_MASSIMA = 524288;
 export function saveSettings(patch: Partial<Settings>): Settings {
   const cur = loadSettings();
   const next: Settings = { ...cur };
   if (typeof patch.model === "string") next.model = patch.model;
-  if (patch.ctx !== undefined) next.ctx = Number(patch.ctx) === 0 ? 0 : clampInt(patch.ctx, 2048, 262144, cur.ctx);
+  if (patch.ctx !== undefined) next.ctx = Number(patch.ctx) === 0 ? 0 : clampInt(patch.ctx, 2048, FINESTRA_MASSIMA, cur.ctx);
   if (patch.effort && ["minimo", "normale", "alto"].includes(patch.effort)) next.effort = patch.effort;
   if (typeof patch.instructions === "string") next.instructions = patch.instructions.slice(0, 4000);
   if (patch.temperature !== undefined && Number.isFinite(Number(patch.temperature))) next.temperature = Math.min(2, Math.max(0, Number(patch.temperature)));
@@ -98,6 +101,7 @@ export function saveSettings(patch: Partial<Settings>): Settings {
     for (const [k, v] of Object.entries<any>(patch.mcp).slice(0, 30)) { const name = k.replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30), url = v?.url && http(v.url) ? String(v.url).trim() : "", command = typeof v?.command === "string" ? v.command.trim() : ""; if (!name || (!url && !command)) continue; out[name] = { ...(url ? { url, headers: testi(v.headers) } : { command, args: Array.isArray(v.args) ? v.args.map(String).slice(0, 60) : [], env: testi(v.env) }), ...(Array.isArray(v.off) && v.off.length ? { off: v.off.map(String) } : {}) }; }
     next.mcp = out;
   }
+  if (patch.agenti !== undefined) next.agenti = clampInt(patch.agenti, 0, 8, cur.agenti);
   if (patch.ritmo !== undefined) { next.ritmo = clampInt(patch.ritmo, 20, 100, cur.ritmo); fs.writeFileSync(RITMO, String(next.ritmo)); }
   fs.writeFileSync(FILE + ".tmp", JSON.stringify(next, null, 2));
   fs.renameSync(FILE + ".tmp", FILE);

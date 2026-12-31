@@ -19,6 +19,6 @@ export async function openStrata(o: Open): Promise<Backend> {
     chat: (b, s) => http.raw("/v1/chat/completions", b, s),
     count: async t => (await http.json("/v1/tokenize", { content: t })).count,
     save: async f => { await http.json("/slots/0?action=save", { filename: f }, AbortSignal.timeout(60000)); },
-    restore: async f => { await http.json("/slots/0?action=restore", { filename: f }, AbortSignal.timeout(60000)); },
+    restore: async f => (await http.json("/slots/0?action=restore", { filename: f }, AbortSignal.timeout(60000)))?.n_restored || 0,
   };
 }

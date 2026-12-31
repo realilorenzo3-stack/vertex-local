@@ -1,7 +1,8 @@
 // La conversazione: aprire, scrivere, inviare, seguire la risposta.
-import { $, S, annuncia, api, avviso, conf, dialogo, el, elenco, icona, prova, sicuro } from "/base.js";
-import { gruppo, nomeCartella, nominati, num, quando as tempo, spazio } from "/parole.js";
-import { risposta, utente } from "/messaggi.js";
+import { $, S, annuncia, api, avviso, conf, dialogo, el, elenco, icona, notifica, prova, quando, sicuro } from "/base.js";
+import { gruppo, lanci, nomeCartella, nominati, num, quando as tempo, spazio } from "/parole.js";
+import { resoconto, risposta, utente } from "/messaggi.js";
+import { squadra } from "/squadra.js";
 import { annullaDa, pannello } from "/pannello.js";
 import { ghiacciaio } from "/ghiaccio.js";
 import { INGLESE, dopo, tr } from "/lingua.js";
@@ -22,26 +23,32 @@ export async function elimina(c) { if (!await sicuro(tr("Eliminare la chat?"), t
 // ---------- vista ----------
 function vuota() {
   const c = conf(), b = (i, t, n, f) => el("button", { onclick: f }, icona(i), el("b", t), el("small", n)); const d = el("div.vuota", el("h2", tr("Che cosa ti serve?")), el("p", c.workspace ? tr`Il modello può lavorare sui file di ${nomeCartella(c.workspace)}.` : tr("Il modello riceve solo il tuo messaggio e poche righe di istruzioni. Il resto lo aggiungi tu, quando serve.")),
-    el("div.inizi", c.workspace ? b("file", tr("Spiega il progetto"), tr("parte da ciò che fa"), () => scrivi(tr("/spiega "))) : b("cartella", tr("Apri una cartella"), tr("legge e modifica i tuoi file"), () => $("s-cartella").click()), c.workspace ? b("verifica", tr("Cerca difetti"), tr("nelle ultime modifiche"), () => scrivi(tr("/revisiona "))) : b("graffetta", tr("Chiedi a un documento"), tr("PDF, Word, Excel, immagini"), () => $("allega").click()), b("web", c.web ? tr("Web acceso") : tr("Cerca sul web"), c.web ? tr("può leggere pagine") : tr("con gli indirizzi delle fonti"), () => cambia({ web: !conf().web })), b("agente", tr("Scegli un agente"), tr("istruzioni pronte per un lavoro"), () => $("s-agente").click()))); return [d, ghiacciaio()];
+    el("div.inizi", c.workspace ? b("file", tr("Spiega il progetto"), tr("parte da ciò che fa"), () => scrivi(tr("/spiega "))) : b("cartella", tr("Apri una cartella"), tr("legge e modifica i tuoi file"), () => $("s-cartella").click()), c.workspace ? b("verifica", tr("Cerca difetti"), tr("nelle ultime modifiche"), () => scrivi(tr("/revisiona "))) : b("graffetta", tr("Chiedi a un documento"), tr("PDF, Word, Excel, immagini"), () => $("allega").click()), b("web", c.web ? tr("Web acceso") : tr("Cerca sul web"), c.web ? tr("può leggere pagine") : tr("con gli indirizzi delle fonti"), () => cambia({ web: !conf().web })), b("squadra", tr("Usa gli agenti"), tr("più lavori insieme, ognuno per conto suo"), () => $("s-agenti").click()))); return [d, ghiacciaio()];
 }
-const scrivi = t => { text.value = t; cresci(); text.focus(); text.setSelectionRange(t.length, t.length); text.dispatchEvent(new Event("input")); };
-export function disegna() {
-  const c = S.cur; $("titolo").textContent = c?.chat.title || tr("Nuova chat"); $("titolo").title = c ? tr("Clicca per cambiare nome") : ""; document.title = (c ? c.chat.title + " · " : "") + S.stato.name; document.body.classList.toggle("inizio", !c?.rows.length && !S.occupato); mess.replaceChildren(); uso(c?.usage || null); annuncia("scelte");
+export const scrivi = t => { text.value = t; cresci(); text.focus(); text.setSelectionRange(t.length, t.length); text.dispatchEvent(new Event("input")); };
+export function disegna(fermo) {
+  const c = S.cur, dove = fermo && !attaccato ? filo.scrollTop : -1; squadra(c?.agenti || [], c?.chat.id || ""); $("titolo").textContent = c?.chat.title || tr("Nuova chat"); $("titolo").title = c ? tr("Clicca per cambiare nome") : ""; document.title = (c ? c.chat.title + " · " : "") + S.stato.name; document.body.classList.toggle("inizio", !c?.rows.length && !S.occupato); mess.replaceChildren(); uso(c?.usage || null); annuncia("scelte");
   if (!c?.rows.length) { mess.append(...vuota()); return; }
-  let box = null, user = null, testo = "", meta = null, annulla = 0; const fine = () => { if (!box) return; const t = testo, u = user, a = annulla; box.piede(meta, { testo: () => t, rifai: u && u.id >= c.chat.keepFrom ? () => rifai(u) : null, annulla: a ? prova(() => annullaDa(a, () => apri(c.chat.id))) : null, vedi: () => pannello("file", true) }); box = null; };
+  let box = null, user = null, testo = "", meta = null, annulla = 0; const fine = () => { if (box) chiudi(); attende = false; for (const r of lanciati.splice(0)) mess.append(bollaLancio(r)); }, chiudi = () => { const t = testo, u = user, a = annulla; box.piede(meta, { testo: () => t, rifai: u && u.id >= c.chat.keepFrom ? () => rifai(u) : null, annulla: a ? prova(() => annullaDa(a, () => apri(c.chat.id))) : null, vedi: () => pannello("file", true) }); box = null; }; const lanciati = []; let attende = false;
   for (const r of c.rows) {
+    // Un agente avviato mentre il modello rispondeva: la richiesta si mostra dopo la risposta, non in mezzo.
+    if (r.meta.lancio) { if (r.content || r.meta.docs) { if (box || attende) lanciati.push(r); else mess.append(bollaLancio(r)); } continue; }
     if (r.id === c.chat.keepFrom && c.chat.summary) { fine(); mess.append(el("details.riassunto", el("summary", tr("Da qui in su il modello ricorda solo un riassunto")), el("p", c.chat.summary))); } if (r.role === "user" && r.meta.auto) { if (!r.meta.goes) box?.capo(); continue; }
-    if (r.role === "user") { fine(); user = r; annulla = r.undo ? r.id : 0; mess.append(utente(r, [...(r.id >= c.chat.keepFrom ? [{ icona: "matita", nome: tr("Riscrivi e rimanda"), f: () => riscrivi(r) }] : []), { icona: "ramo", nome: tr("Continua da qui in una copia"), f: prova(() => duplica(r.id, r.content)) }]), ...(r.meta.avvisi || []).map(notaAvviso)); continue; } if (!box) { box = risposta(); mess.append(box.w); }
+    if (r.meta.agente) { fine(); const a = r.meta.agente; mess.append(resoconto(r, { annulla: r.undo && a.files?.length ? prova(() => annullaDa(a.turno, () => apri(c.chat.id), a.nome)) : null, vedi: () => pannello("file", true) }), ...(r.meta.avvisi || []).map(notaAvviso)); continue; }
+    if (r.role === "user") { fine(); attende = true; user = r; annulla = r.undo ? r.id : 0; mess.append(utente(r, [...(r.id >= c.chat.keepFrom ? [{ icona: "matita", nome: tr("Riscrivi e rimanda"), f: () => riscrivi(r) }] : []), { icona: "ramo", nome: tr("Continua da qui in una copia"), f: prova(() => duplica(r.id, r.content)) }]), ...(r.meta.avvisi || []).map(notaAvviso)); continue; } if (!box) { box = risposta(); mess.append(box.w); }
     if (r.role === "assistant") { if (r.reasoning) box.pensa(r.reasoning); if (r.content) box.testo(r.content, true); testo = r.content; meta = r.meta; for (const k of elenco(r.calls)) { let a = {}; try { a = JSON.parse(k.function.arguments); } catch {} box.passo(k.id, k.function.name, a); } if (r.meta.verify) box.verifica(r.meta.verify); }
     else { for (const k of r.kids || []) box.dentro(r.callId, k.name, k.args, k.x, k.error); box.esito(r.callId, r.content, r.meta.error); }
-  } fine(); giu(true);
+  } fine(); if (dove >= 0) filo.scrollTop = dove; else giu(true);
 }
+const bollaLancio = r => utente(r, [{ icona: "matita", nome: tr("Riprendi il testo"), f: () => scrivi(r.content) }]);
+/** Un agente ha finito: il suo resoconto è già nella chat. Se il modello sta rispondendo arriva alla fine della risposta. */
+quando("resoconto", prova(async id => { if (S.occupato || S.cur?.chat.id !== id) return; const c = await api("GET", "chats/" + id); if (S.occupato || S.cur?.chat.id !== id) return; S.cur = c; disegna(true); annuncia("fine"); if (document.hidden) notifica(tr("Un agente ha finito"), c.chat.title); aggiorna().catch(() => {}); }));
 const notaAvviso = x => el("p.nota-avviso", { role: "status" }, x);
 const chiudiPagina = () => { $("pagina").hidden = true; $("scena").hidden = false; document.body.classList.remove("nav", "in-pagina"); annuncia("pagina", ""); };
 export async function apri(id) {
   if (S.occupato && S.cur?.chat.id === id) return chiudiPagina(); if (S.occupato) S.segue = null; const c = await api("GET", "chats/" + id); S.occupato = false; S.coda = []; S.cur = c; S.allegati = []; daMessaggio = 0; chiudiPagina(); disegnaAllegati(); disegnaCoda(); disegna(); disegnaElenco(); location.hash = id; annuncia("chat"); text.focus();
   // Risposta ancora in corso, magari avviata prima di ricaricare la pagina o dal terminale: si riprende a seguirla.
-  if (c.running) { const u = c.rows.findLast(r => r.role === "user" && !r.meta.auto); if (u) { c.rows = c.rows.filter(r => r.id < u.id); disegna(); } await segui(id, () => fetch(`/api/chats/${id}/live`), { text: u?.content || "", images: u?.meta.images || [] }); }
+  if (c.running) { const u = c.rows.findLast(r => r.role === "user" && !r.meta.auto && !r.meta.lancio && !r.meta.agente), poi = u ? c.rows.filter(r => r.id > u.id && r.meta.lancio && r.content) : []; if (u) { c.rows = c.rows.filter(r => r.id < u.id); disegna(); } await segui(id, () => fetch(`/api/chats/${id}/live`), { text: u?.content || "", images: u?.meta.images || [] }, poi); }
   else { S.caldo = false; if (c.rows.length && S.stato.engine?.state === "pronto" && S.stato.engine.model === c.chat.model) scalda(); } // leggere una vecchia chat non carica il modello
 }
 export function nuova() { if (S.occupato) S.segue = null; S.occupato = false; const w = S.bozza.workspace; S.cur = null; S.allegati = []; S.coda = []; daMessaggio = 0; S.bozza = { workspace: w, web: false, auto: S.bozza.auto === 2 ? 0 : S.bozza.auto, verify: w ? S.bozza.verify : "", effort: S.stato.settings.effort, model: S.stato.settings.model, agent: "", mcp: [], team: false }; S.caldo = false; chiudiPagina(); disegnaAllegati(); disegnaCoda(); disegna(); disegnaElenco(); history.replaceState(null, "", "/"); annuncia("chat"); text.focus(); }
@@ -63,9 +70,15 @@ const rifai = prova(async u => { if (S.occupato) return; S.cur.rows = S.cur.rows
 // ---------- invio ----------
 export const ferma = prova(async () => { if (S.cur) await api("POST", `chats/${S.cur.chat.id}/stop`); });
 export const invia = prova(async () => {
-  const testo = text.value.trim(), a = S.allegati; if (a.some(x => x.attesa)) return avviso(tr("Sto ancora leggendo gli allegati.")); if (!testo && !a.length) return S.occupato ? ferma() : undefined; if (!S.stato.models.length) return location.hash = "#/modelli";
+  const testo = text.value.trim(), a = S.allegati; if (a.some(x => x.attesa)) return avviso(tr("Sto ancora leggendo gli allegati.")); if (!testo && !a.length) return S.occupato ? ferma() : undefined; if (!S.stato.models.length) return location.hash = "#/modelli"; const l = lanci(testo, S.agenti); if (l) return avvia(testo, a, l);
   const q = { text: testo, docs: a.filter(x => x.id).map(x => x.id), images: a.filter(x => x.immagine).map(x => x.immagine), ...(daMessaggio ? { from: daMessaggio } : {}) }, da = daMessaggio; q.riprendi = () => { daMessaggio = da; S.allegati = [...a, ...S.allegati]; scrivi(testo); disegnaAllegati(); }; if (q.from) S.cur.rows = S.cur.rows.filter(x => x.id < q.from); daMessaggio = 0; S.allegati = []; text.value = ""; cresci(); disegnaAllegati(); if (S.occupato) { S.coda.push(q); return disegnaCoda(); } if (q.from) disegna(); await manda(q);
 });
+/** "@revisore controlla…": gli agenti partono subito, anche mentre il modello risponde, e con la chat si può continuare. */
+async function avvia(testo, a, l) {
+  if (a.some(x => x.immagine)) return avviso(tr("Gli agenti leggono i documenti, non le immagini: togli l'immagine, oppure scrivi un messaggio normale.")); if (l.some(x => !x.compito)) return avviso(tr("Scrivi anche il compito, dopo il nome dell'agente.")); const docs = a.filter(x => x.id).map(x => x.id);
+  daMessaggio = 0; S.allegati = []; text.value = ""; cresci(); disegnaAllegati(); annuncia("scelte"); let id; try { id = await assicura(); const r = await api("POST", `chats/${id}/agents`, { text: testo, docs }); if (S.cur?.chat.id !== id) return; if (S.occupato) { mess.append(bollaLancio({ content: testo, meta: {} })); squadra([...(S.cur.agenti || []).filter(x => !r.some(y => y.id === x.id)), ...r], id); return giu(true); } } catch (e) { S.allegati = [...a, ...S.allegati]; if (!text.value) scrivi(testo); disegnaAllegati(); throw e; }
+  const c = await api("GET", "chats/" + id); if (S.cur?.chat.id === id && !S.occupato) { S.cur = c; disegna(); } await aggiorna();
+}
 /** Un messaggio non partito torna nella casella com'era: testo, allegati, e la scritta se ne sostituisce un altro. */
 const riprendi = q => q.riprendi ? q.riprendi() : q.from ? undefined : scrivi(q.text);
 async function manda(q) {
@@ -73,8 +86,8 @@ async function manda(q) {
   await segui(id, () => fetch(`/api/chats/${id}/send`, { method: "POST", headers: { "x-vertex": "1", "content-type": "application/json" }, body: JSON.stringify(q) }), q);
 }
 /** Segue una risposta, appena chiesta o già in corso. Cambiando chat si smette di guardarla, ma continua. */
-async function segui(id, avvia, q) {
-  const io = S.segue = {}, qui = () => S.segue === io; S.occupato = true; document.body.classList.remove("inizio"); mess.querySelector(".vuota")?.remove(); mess.querySelector(".paesaggio")?.remove(); const u = utente({ content: q.text, meta: { images: q.images } }), box = risposta(() => giu()); mess.append(u, box.w); box.vivo(); box.stato(tr("Preparo")); giu(true); annuncia("scelte"); let guasto = "", preso = false, fermata = false; const da = Date.now(), ac = new AbortController();
+async function segui(id, avvia, q, poi = []) {
+  const io = S.segue = {}, qui = () => S.segue === io; S.occupato = true; document.body.classList.remove("inizio"); mess.querySelector(".vuota")?.remove(); mess.querySelector(".paesaggio")?.remove(); const u = utente({ content: q.text, meta: { images: q.images } }), box = risposta(() => giu()); mess.append(u, box.w, ...poi.map(bollaLancio)); box.vivo(); box.stato(tr("Preparo")); giu(true); annuncia("scelte"); let guasto = "", preso = false, fermata = false; const da = Date.now(), ac = new AbortController();
   try {
     const r = await avvia(); if (!r.ok) throw new Error((await r.json()).error); const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); let buf = "";
     for (;;) {
@@ -84,7 +97,7 @@ async function segui(id, avvia, q) {
         switch (e.t) {
           case "stato": box.stato(e.x); if (e.carica) { S.stato.engine.state = "caricamento"; annuncia("stato"); } break; case "avviso": mess.insertBefore(notaAvviso(e.x), u.nextSibling); break; case "utente": preso = true; u.note(e.docs, e.recalled); box.stato(tr("Legge##stato")); api("GET", "state").then(x => { S.stato = x; annuncia("stato"); }).catch(() => {}); aggiorna().then(() => { const c = S.chat.find(x => x.id === id); if (c && qui()) { S.cur.chat.title = c.title; $("titolo").textContent = c.title; document.title = c.title + " · " + S.stato.name; } }).catch(() => {}); break;
           case "leggo": box.stato(e.n > 600 ? tr`Legge ${num(e.d)} di ${num(e.n)} token` : tr("Legge##stato"), e.d, e.n > 600 ? e.n : 0); break; case "contesto": uso(e); break; case "spazio": mess.insertBefore(el("p.nota-spazio", icona("strati"), spazio(e)), u); break;
-          case "pensa": box.stato(tr("Ragiona")); box.pensa(e.x, true); break; case "testo": box.stato(""); box.testo(e.x); break; case "strumento": box.stato(tr("Lavora")); box.passo(e.id, e.name, e.args); break; case "esplora": box.stato(tr("Lavora")); box.dentro(e.id, e.name, e.args); break;
+          case "pensa": box.stato(tr("Ragiona")); box.pensa(e.x, true); break; case "testo": box.stato(""); box.testo(e.x); break; case "ritira": box.ritira(); break; case "strumento": box.stato(tr("Lavora")); box.passo(e.id, e.name, e.args); if (e.name === "delegate") box.attesa(e.id); break; case "agente": box.parte(e.id); break; case "esplora": box.stato(tr("Lavora")); box.dentro(e.id, e.name, e.args); break;
           case "verifica": box.verifica(e); box.stato(tr("Legge##stato")); break; case "conferma": box.stato(tr("Aspetta la tua conferma")); box.chiedi(e, () => box.stato(tr("Lavora"))); if (document.hidden) notifica(tr("Serve una conferma"), e.args?.command || e.args?.path || e.name); break; case "esito": box.esito(e.id, e.x, e.error, true); box.stato(tr("Legge##stato")); break; case "errore": guasto = e.x; break; case "fine": fermata = !!e.stopped; break;
         }
       }
@@ -96,5 +109,4 @@ async function segui(id, avvia, q) {
   // Fine del piano: si decide con un clic.
   if (conf().auto === 3 && conf().workspace && !guasto && !fermata) { const via = dopo("Procedi con il piano."), p = async a => { b.remove(); await cambia({ auto: a }); await manda({ text: S.cur.chat.lingua === "en" ? INGLESE[via] : via, docs: [], images: [] }); }, b = el("div.conferma.piano", el("h3", tr("Il piano va bene?")), el("div.fila", el("button.primo", { onclick: () => p(0) }, tr("Procedi")), el("button", { onclick: () => p(1) }, tr("Procedi, file senza chiedere")), el("button", { onclick: () => { b.remove(); text.focus(); } }, tr("Continuo a parlarne")))); mess.append(b); giu(); }
 }
-/** Solo se la pagina è nascosta, e solo se l'utente ha dato il permesso nelle impostazioni. */
-const notifica = (t, x) => { if ("Notification" in window && Notification.permission === "granted" && localStorage.notifiche === "si") { const n = new Notification(t, { body: String(x).slice(0, 120), icon: "/icon.svg" }); n.onclick = () => { window.focus(); n.close(); }; } };
+

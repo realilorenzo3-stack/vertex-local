@@ -62,7 +62,8 @@ Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit
 - **Keeps the context small**: instructions and tools take 375 tokens with Qwen4 and 941 with Inkling when a project is open, about 40 in a plain chat. When the window fills, it condenses it while you read.
 - **Reads** PDF, Word, Excel, PowerPoint, code and images.
 - **Window, browser or terminal**: with the same chats and the same model in memory. After installing, **Vertex in the terminal** is in the Start menu; in the zip, open `vertex.cmd` for the browser and `terminale.cmd` for the terminal.
-- **Agents, commands, MCP connections, an OpenAI-compatible endpoint**: all off until you turn them on.
+- **Agents**: the model can split a job among sub-agents, or you start one yourself by typing `@agent` and the task, and keep chatting while it works. Each starts with an empty context and brings back only its report. With Qwen4 35B up to four work at the same time; with models that gain nothing from it they take turns.
+- **Commands, MCP connections, an OpenAI-compatible endpoint**: all off until you turn them on.
 
 ## Before you use it
 - The models are heavily compressed and make mistakes. Check what matters.

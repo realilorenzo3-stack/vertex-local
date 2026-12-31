@@ -1,4 +1,4 @@
-// Un modello alla volta, una richiesta alla volta. Qui stanno il ciclo di vita, il conteggio dei token
+// Un modello alla volta. La chat fa una richiesta alla volta; gli agenti, se il motore ha un posto per loro, lavorano intanto. Qui stanno il ciclo di vita, il conteggio dei token
 // e la memoria KV (ripresa delle chat e punti di ritorno). I dettagli dei singoli motori sono in backends/.
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -22,8 +22,15 @@ export interface GenOpts {
   messages: Msg[]; tools?: any[]; effort: Effort; maxTokens: number; signal?: AbortSignal; schema?: object; temperature?: number;
   onText?: (t: string) => void; onReasoning?: (t: string) => void; onProgress?: (done: number, total: number) => void;
   onCall?: (name: string, args: string) => void; // chiamata a uno strumento mentre viene scritta
+  obbliga?: boolean; // deve usare uno strumento: non può rispondere a parole
+  ferma?: (testo: string) => boolean; // guarda il testo mentre arriva: se dice di sì la risposta si interrompe, con finish "fermata"
+  posto?: Posto; // di un agente: la richiesta non tocca la memoria della chat
   pensa?: number; // tetto di token al solo ragionamento, per le richieste interne: alcuni modelli ragionano anche a "minimo", e finivano lo spazio prima di scrivere
 }
+/** Il posto di un agente nel motore: la sua parte di finestra. n è 0 solo quando lavora al posto della chat. */
+export interface Posto { n: number; finestra: number; lascia: () => Promise<void> }
+/** Token di finestra per agente: sotto il minimo si aspetta che un altro finisca, oltre il massimo non serve. */
+const MIN_AGENTE = 8192, MAX_AGENTE = 49152;
 const SPEEDS = path.join(DIRS.data, "velocita.json"); export const speeds = (): Record<string, { read: number; write: number }> => { try { return JSON.parse(fs.readFileSync(SPEEDS, "utf8")); } catch { return {}; } };
 const OPEN = { llama: openLlama, strata: openStrata, lmstudio: openLms, server: openServer };
 
@@ -41,6 +48,9 @@ export function looping(s: string): number {
   for (let i = t.lastIndexOf(end, LOOP - 61); i >= LOOP - 60 - 1500; i = t.lastIndexOf(end, i - 1)) { const p = LOOP - 60 - i; if (t.slice(p) === t.slice(0, LOOP - p)) return p; if (i <= 0) break; }
   return 0;
 }
+/** Anche una chiamata può incantarsi: Nemotron ripeteva "from":270 per due minuti. Se lo stesso argomento torna uguale più di quattro volte
+ *  si chiude la chiamata con una copia sola, che è valida. Dentro un testo da scrivere non può capitare: lì le virgolette sono precedute da \\. */
+export function incantata(s: string): string { const m = /(,\s*"[\w-]+"\s*:\s*(?:-?[\d.]+|true|false|null|"(?:[^"\\]|\\.)*"))\1{4,}/.exec(s.slice(-2000)); return m ? s.slice(0, Math.max(0, s.length - 2000) + m.index + m[1].length) + "}" : ""; }
 
 /** Il flusso della risposta, con un errore comprensibile se il motore si chiude a metà. */
 async function* integro(corpo: any, b: Backend, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
@@ -49,8 +59,10 @@ async function* integro(corpo: any, b: Backend, signal?: AbortSignal): AsyncGene
 /** L'errore da mostrare se il motore è caduto. Aspetta che lo sia davvero, così il messaggio dopo trova Vertex pronto a riavviarlo. */
 const caduto = async (b: Backend) => !b.finito || await b.finito(8000) ? new Error(tr`Il ${nomeMotore(b.label)} si è chiuso all'improvviso. Manda di nuovo il messaggio: riparte da solo.`) : undefined;
 export class Engine {
-  model?: Model; ctx = 0; vision = false; state: "spento" | "caricamento" | "pronto" = "spento";
+  model?: Model; vision = false; state: "spento" | "caricamento" | "pronto" = "spento";
   b?: Backend; onState: () => void = () => {};
+  private totale = 0; private occupa = 0; // finestra del motore, e quanti token ne tiene adesso la chat
+  private presi = new Map<number, number>(); private attese = new Set<() => void>(); // posti degli agenti al lavoro, con la finestra di ognuno
   private wantedCtx = 0; private tail: Promise<unknown> = Promise.resolve(); private idle?: NodeJS.Timeout; private waiting = 0;
   // Chat la cui memoria KV è nel motore adesso.
   private chat = ""; private chatTokens = 0; private dirty = false; private saveErrors = 0;
@@ -63,6 +75,43 @@ export class Engine {
   private marks = new Map<string, number>(); // punti di ritorno presenti su disco, con i token che contengono
   get label() { return this.b?.label || ""; }
   get busy() { return this.waiting > 0; }
+  /** La finestra della chat: tutta, meno ciò che tengono gli agenti finché lavorano. */
+  get ctx() { let n = this.totale; for (const x of this.presi.values()) n -= x; return n; }
+  /** Conversazioni che possono andare avanti insieme, compresa la chat. */
+  get posti() { return this.b?.separate ? Math.max(1, loadSettings().agenti > 1 ? 1 + loadSettings().agenti : 1) : this.b?.posti || 1; }
+  get agentiAlLavoro() { return this.presi.size; }
+  /** Agenti che lavorerebbero insieme con il modello in memoria. 0: uno alla volta. undefined: nessun modello in memoria. agenti: come in ensure. */
+  insieme(agenti: number) { return !this.b ? undefined : this.b.postiCon ? this.b.postiCon(agenti) - 1 : this.posti - 1; }
+  private cambio(signal?: AbortSignal) {
+    return new Promise<void>((ok, no) => {
+      if (signal?.aborted) return no(signal.reason); const via = () => { this.attese.delete(sì); signal?.removeEventListener("abort", stop); }, sì = () => { via(); ok(); }, stop = () => { via(); no(signal!.reason); };
+      this.attese.add(sì); signal?.addEventListener("abort", stop);
+    });
+  }
+  /** Aspetta che gli agenti abbiano finito: serve prima di cambiare modello, o quando la chat ha bisogno di tutta la finestra. */
+  async soli(signal?: AbortSignal) { while (this.presi.size) await this.cambio(signal); }
+  /**
+   * Un posto per un agente, con la sua parte di finestra. inCoda: quanti ne stanno aspettando uno, per dividerla bene.
+   * undefined: qui si lavora uno alla volta, al posto della chat (il motore ha un posto solo, oppure la chat è così lunga che non avanza spazio).
+   */
+  async posto(inCoda: () => number, signal?: AbortSignal, preso: () => void = () => {}): Promise<Posto | undefined> {
+    for (;;) {
+      const b = this.b, posti = this.posti; if (!b || posti < 2) return undefined; const liberi = Array.from({ length: posti - 1 }, (_, i) => i + 1).filter(n => !this.presi.has(n));
+      if (liberi.length) {
+        // Alla chat resta sempre abbastanza da continuare senza riassumere nulla.
+        const spazio = b.separate ? Infinity : this.ctx - Math.max(Math.min(32768, this.totale / 2), this.occupa / 0.7 + 4096), parte = Math.floor(spazio / Math.max(1, Math.min(inCoda(), liberi.length)));
+        if (spazio >= MIN_AGENTE) {
+          const n = liberi[0], finestra = b.separate ? this.totale : Math.min(MAX_AGENTE, Math.max(MIN_AGENTE, parte)); this.presi.set(n, b.separate ? 0 : finestra); preso(); clearTimeout(this.idle); let mio = true;
+          return { n, finestra, lascia: async () => { if (!mio) return; mio = false; if (this.b === b) { await b.libera?.(n).catch(() => {}); if (this.b === b) this.presi.delete(n); } this.avvisa(); if (!this.waiting) this.armIdle(); } };
+        }
+        if (!this.presi.size) return undefined;
+      }
+      await this.cambio(signal);
+    }
+  }
+  private avvisa() { for (const f of [...this.attese]) f(); }
+  /** Il motore si è chiuso: i posti non ci sono più. */
+  private senzaPosti() { this.presi.clear(); this.occupa = 0; this.avvisa(); }
 
   exclusive<T>(fn: () => Promise<T>): Promise<T> {
     this.waiting++;
@@ -72,29 +121,30 @@ export class Engine {
   }
   private armIdle() {
     clearTimeout(this.idle); const m = loadSettings().idleMinutes;
-    if (m > 0 && this.state === "pronto" && !this.waiting) { this.idle = setTimeout(() => this.exclusive(() => this.unload()), m * 60000); this.idle.unref(); }
+    if (m > 0 && this.state === "pronto" && !this.waiting && !this.presi.size) { this.idle = setTimeout(() => this.exclusive(() => this.unload()), m * 60000); this.idle.unref(); }
   }
   private set(s: Engine["state"]) { this.state = s; this.onState(); }
 
-  async ensure(model: Model, ctx: number, vision: boolean, signal?: AbortSignal): Promise<void> {
-    if (!ctx && model.engine !== "llama") ctx = 32768; if (model.ctxTrain) ctx = Math.min(ctx, model.ctxTrain); // 0 = decide il motore interno
-    vision = vision && model.vision; const b = this.b;
-    if (b?.alive() && this.state === "pronto" && this.model?.id === model.id && (this.vision || !vision || model.engine !== "llama")) {
-      if (this.wantedCtx === ctx) return;
-      if (b.caps.resize && ctx <= b.ctx) { this.ctx = ctx; this.wantedCtx = ctx; return; }
-    }
-    await this.unload(); this.set("caricamento");
+  /** Il motore è già pronto per questa richiesta, senza ricaricare nulla? agenti: 0 se non servono, -1 quanti conviene, altrimenti quanti insieme. Averne uno in più non è un motivo per ricaricare. */
+  pronto(model: Model, ctx: number, vision: boolean, agenti = 0): boolean {
+    ctx = this.chiesta(model, ctx); const b = this.b; if (!(b?.alive() && this.state === "pronto" && this.model?.id === model.id && (this.vision || !(vision && model.vision) || model.engine !== "llama"))) return false;
+    return (!agenti || !b.postiCon || b.postiCon(agenti) === (b.posti || 1)) && (this.wantedCtx === ctx || b.caps.resize && ctx <= b.ctx);
+  }
+  private chiesta(model: Model, ctx: number) { if (!ctx && model.engine !== "llama") ctx = 32768; return model.ctxTrain ? Math.min(ctx, model.ctxTrain) : ctx; } // 0 = decide il motore interno
+  async ensure(model: Model, ctx: number, vision: boolean, signal?: AbortSignal, agenti = 0): Promise<void> {
+    if (this.pronto(model, ctx, vision, agenti)) { ctx = this.chiesta(model, ctx); if (this.wantedCtx !== ctx) this.totale = this.wantedCtx = ctx; return; }
+    ctx = this.chiesta(model, ctx); vision = vision && model.vision; await this.soli(signal); await this.unload(); this.set("caricamento");
     try {
-      const nb: Backend = await OPEN[model.engine]({ model, ctx, vision, signal, onExit: () => { if (this.b === nb) { this.b = undefined; this.chat = ""; this.set("spento"); } } });
-      this.b = nb; this.model = model; this.vision = vision; this.wantedCtx = ctx; this.ctx = Math.min(nb.ctx, ctx || nb.ctx);
+      const nb: Backend = await OPEN[model.engine]({ model, ctx, vision, signal, agenti, onExit: () => { if (this.b === nb) { this.b = undefined; this.chat = ""; this.senzaPosti(); this.set("spento"); } } });
+      this.b = nb; this.model = model; this.vision = vision; this.wantedCtx = ctx; this.totale = Math.min(nb.ctx, ctx || nb.ctx); this.senzaPosti();
       this.chat = ""; this.chatTokens = 0; this.dirty = false; this.saveErrors = 0; this.counts.clear(); this.extra.clear(); this.dropMarks(); this.speed = speeds()[model.id] || { read: 0, write: 0 };
       this.set("pronto");
     } catch (e) { this.b = undefined; this.set("spento"); throw e; }
   }
   async unload(save = true) {
-    clearTimeout(this.idle); const b = this.b; if (!b) { if (this.state !== "spento") this.set("spento"); return; }
+    await this.soli(); clearTimeout(this.idle); const b = this.b; if (!b) { if (this.state !== "spento") this.set("spento"); return; }
     if (save && b.alive() && this.state === "pronto") await this.saveChat();
-    this.dropMarks(); this.b = undefined; this.chat = ""; this.model = undefined; await b.stop(); this.set("spento");
+    this.dropMarks(); this.b = undefined; this.chat = ""; this.model = undefined; this.senzaPosti(); await b.stop(); this.set("spento");
   }
   killNow() { this.b?.kill(); }
 
@@ -114,24 +164,30 @@ export class Engine {
 
   /** Velocità di lettura vista ora: serve anche la prossima volta, e Vertex può essere chiuso di colpo. */
   private learnRead(tokens: number, perSec: number) {
-    if (!(perSec > 0) || !Number.isFinite(perSec) || tokens <= (this.speed.read ? 800 : 300)) return;
+    if (this.presi.size || !(perSec > 0) || !Number.isFinite(perSec) || // con gli agenti al lavoro la velocità è divisa: non dice nulla del computer
+      tokens <= (this.speed.read ? 800 : 300)) return;
     this.speed.read = this.speed.read ? this.speed.read * .6 + perSec * .4 : perSec; this.keepSpeed();
   }
   private keepSpeed() { if (this.model) try { fs.writeFileSync(SPEEDS, JSON.stringify({ ...speeds(), [this.model.id]: this.speed })); } catch {} }
 
   // ---- memoria KV su disco ----
-  private tag() { return crypto.createHash("sha1").update([this.model!.id, this.b!.ctx, this.vision, this.label].join("|")).digest("hex").slice(0, 10); }
+  // Con o senza il lettore di immagini la memoria salvata è la stessa: così la prima foto in una chat lunga non la fa rileggere tutta.
+  private tag() { return crypto.createHash("sha1").update([this.model!.id, this.b!.ctx, this.label].join("|")).digest("hex").slice(0, 10); }
   private note(x: string) { registra(x); }
+  private lento = { s: 0, fino: 0 }; // quanto è durato l'ultimo salvataggio lento, e fino a quando tenerne conto
   /** MB liberi sul disco dove si salvano le chat. */
   private libero() { try { const s = fs.statfsSync(DIRS.kv); return s.bavail * s.bsize / 1e6; } catch { return Infinity; } }
   private async write(f: string): Promise<boolean> {
     if (!this.b?.save || this.saveErrors >= 3 || loadSettings().kvDiskMB <= 0) return false;
+    // Un SSD affaticato scende a 15 MB/s: salvare 550 MB teneva fermo tutto per mezzo minuto, e rileggere sarebbe costato un secondo e mezzo.
+    if (Date.now() < this.lento.fino && this.rereadSec(this.chatTokens) < this.lento.s) return false;
     if (this.libero() < MARGINE) { this.trim(); if (this.libero() < MARGINE) return false; } // rileggere la chat costa secondi, un disco pieno blocca tutto
-    try { await this.b.save(f); this.saveErrors = 0; return true; } catch (e) { this.saveErrors++; this.note("salvataggio: " + (e as Error).message); fs.rmSync(path.join(DIRS.kv, f), { force: true }); return false; }
+    const t = Date.now(), misura = () => { const s = (Date.now() - t) / 1000; if (s > 4) this.lento = { s, fino: Date.now() + 300000 }; };
+    try { await this.b.save(f); this.saveErrors = 0; misura(); return true; } catch (e) { this.saveErrors++; misura(); this.note("salvataggio: " + (e as Error).message); fs.rmSync(path.join(DIRS.kv, f), { force: true }); return false; }
   }
   private async read(f: string): Promise<boolean> {
     const p = path.join(DIRS.kv, f); if (!this.b?.restore || !fs.existsSync(p)) return false;
-    try { await this.b.restore(f); return true; } catch (e) { this.note("ripresa: " + (e as Error).message); fs.rmSync(p, { force: true }); return false; }
+    try { this.occupa = await this.b.restore(f); return true; } catch (e) { this.note("ripresa: " + (e as Error).message); fs.rmSync(p, { force: true }); return false; }
   }
   /** Toglie le copie più vecchie oltre il limite scelto, e quelle che servono a lasciare un margine sul disco. Sono solo una scorciatoia: la chat resta nell'archivio. */
   trim() {
@@ -146,7 +202,7 @@ export class Engine {
   }
   async switchTo(chat: string): Promise<boolean> {
     if (this.chat === chat) return false;
-    await this.saveChat(); this.chat = chat; this.dirty = false; this.chatTokens = 0; return this.read(`${chat}-${this.tag()}.bin`);
+    await this.saveChat(); this.chat = chat; this.dirty = false; this.chatTokens = 0; this.occupa = 0; return this.read(`${chat}-${this.tag()}.bin`);
   }
   forget(chat: string) { for (const f of fs.readdirSync(DIRS.kv)) if (f.startsWith(chat + "-")) fs.rmSync(path.join(DIRS.kv, f), { force: true }); if (this.chat === chat) { this.chat = ""; this.dirty = false; this.dropMarks(); } }
   /** La memoria del motore non corrisponde più a nessuna chat (è stata usata per altro). */
@@ -164,7 +220,7 @@ export class Engine {
   /** Prelettura: mette in memoria la parte già nota della prossima richiesta mentre l'utente legge o scrive. */
   async warm(messages: Msg[], tools: any[], effort: Effort, signal?: AbortSignal, head = ""): Promise<number> {
     const b = this.b; if (!b?.warm) return 0;
-    const t = Date.now(), n = await b.warm({ messages, ...(tools.length ? { tools } : {}), ...this.thinking(effort) }, head, signal); this.dirty = true;
+    const t = Date.now(), { letti: n, tutti } = await b.warm({ messages, ...(tools.length ? { tools } : {}), ...this.thinking(effort) }, head, signal); this.dirty = true; if (tutti) this.occupa = tutti;
     this.learnRead(n, n / Math.max(.05, (Date.now() - t) / 1000)); return n;
   }
 
@@ -176,21 +232,22 @@ export class Engine {
     const riposa = sistema.sveglio(); try {
       const r = await this.scrivi(o); if (o.pensa === undefined || r.content.trim() || r.toolCalls.length || o.signal?.aborted) return r;
       // Fermato mentre ragiona, un modello a volte chiude il messaggio senza scrivere la risposta: si ripete una volta senza tetto e con più spazio.
-      return await this.scrivi({ ...o, pensa: undefined, maxTokens: Math.max(o.maxTokens, Math.min(o.maxTokens + 2500, this.ctx - r.stats.prompt - 100)) });
+      return await this.scrivi({ ...o, pensa: undefined, maxTokens: Math.max(o.maxTokens, Math.min(o.maxTokens + 2500, (o.posto?.finestra ?? this.ctx) - r.stats.prompt - 100)) });
     } finally { riposa(); }
   }
   private async scrivi(o: GenOpts): Promise<GenResult> {
     const b = this.b; if (!b) throw new Error(tr("Nessun modello caricato.")); const t0 = Date.now(); let first = 0; const own = b.caps.slots;
-    const body = { ...(b.modelName ? { model: b.modelName } : {}), messages: o.messages, ...(o.tools?.length ? { tools: o.tools } : {}), ...this.thinking(o.effort), max_tokens: o.maxTokens, temperature: o.temperature ?? loadSettings().temperature, top_p: 0.9, top_k: 20,
+    const body = { ...(b.modelName ? { model: b.modelName } : {}), messages: o.messages, ...(o.tools?.length ? { tools: o.tools, ...(o.obbliga ? { tool_choice: "required" } : {}) } : {}), ...this.thinking(o.effort), max_tokens: o.maxTokens, temperature: o.temperature ?? loadSettings().temperature, top_p: 0.9, top_k: 20,
       ...(o.schema && b.caps.grammar ? { response_format: { type: "json_schema", json_schema: { name: "risposta", strict: true, schema: o.schema } } } : {}),
-      stream: true, stream_options: { include_usage: true }, ...(own ? { cache_prompt: true, return_progress: true, ...(o.pensa !== undefined ? { reasoning_budget_tokens: o.pensa } : {}) } : {}) };
+      stream: true, stream_options: { include_usage: true }, ...(own ? { ...((b.posti || 1) > 1 ? { id_slot: o.posto?.n ?? 0 } : {}), cache_prompt: true, return_progress: true, ...(o.pensa !== undefined ? { reasoning_budget_tokens: o.pensa } : {}) } : {}) };
     let r: Response; try { r = await b.chat(body, o.signal); } catch (e) { if (o.signal?.aborted) throw e; if (b.finito) { const x = await caduto(b); if (x) throw x; } throw new Error(tr`${nomeMotore(b.label)} non risponde: ${(e as any).cause?.message || (e as Error).message}`); }
+    if (!r.ok && o.obbliga) return this.scrivi({ ...o, obbliga: undefined }); // un server esterno può non saperlo fare
     if (!r.ok || !r.body) throw new Error(nomeMotore(b.label) + ": " + errorText(await r.text(), r.status));
-    this.dirty = true;
-    let content = "", reasoning = "", finish = "", usage: any = {}, tm: any = {}, buf = "", known = 0, pieces = 0, seen = 0; const calls: any[] = []; const dec = new TextDecoder();
+    if (!o.posto) this.dirty = true;
+    let content = "", reasoning = "", finish = "", usage: any = {}, tm: any = {}, buf = "", known = 0, pieces = 0, seen = 0, visto = 0; const calls: any[] = []; const dec = new TextDecoder();
     // Uscire dal ciclo chiude la connessione, e il motore smette di scrivere.
     for await (const chunk of integro(r.body, b, o.signal)) {
-      if (finish === "ripetizione") break; buf += dec.decode(chunk, { stream: true }); let i: number;
+      if (finish === "ripetizione" || finish === "fermata" || finish === "incantata") break; buf += dec.decode(chunk, { stream: true }); let i: number;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line.startsWith("data:")) continue; const d = line.slice(5).trim(); if (!d || d === "[DONE]") continue;
@@ -202,18 +259,24 @@ export class Engine {
         if (rs) { reasoning += rs; o.onReasoning?.(rs); } if (x.content) { content += x.content; o.onText?.(x.content); } pieces++;
         // I modelli molto compressi a volte si incantano: si ferma tutto e nella chat resta una sola copia del pezzo ripetuto.
         if (content.length + reasoning.length - seen > 2000) { seen = content.length + reasoning.length; const p = looping(content || reasoning); if (p) { if (content) content = content.slice(0, content.length - LOOP + p); else reasoning = reasoning.slice(0, reasoning.length - LOOP + p); finish = "ripetizione"; usage = { prompt_tokens: known, completion_tokens: pieces }; break; } }
+        if (o.obbliga && !calls.length && content.length > 400) { finish = "fermata"; usage = { prompt_tokens: known, completion_tokens: pieces }; break; } // parla invece di usare lo strumento
+        if (o.ferma && !calls.length && content.length - visto > 200) { visto = content.length; if (o.ferma(content)) { finish = "fermata"; usage = { prompt_tokens: known, completion_tokens: pieces }; break; } }
         for (const t of x.tool_calls || []) {
           const s = calls[t.index ?? calls.length] ??= { id: "", type: "function", function: { name: "", arguments: "" } };
           if (t.id) s.id = t.id; if (t.function?.name) s.function.name += t.function.name;
           if (t.function?.arguments) s.function.arguments += typeof t.function.arguments === "string" ? t.function.arguments : JSON.stringify(t.function.arguments);
           o.onCall?.(s.function.name, s.function.arguments);
+          const una = incantata(s.function.arguments); if (una) { s.function.arguments = una; finish = "incantata"; usage = { prompt_tokens: known, completion_tokens: pieces }; break; }
         }
+        if (finish === "incantata") break;
       }
     }
-    const end = Date.now(), prompt = usage.prompt_tokens ?? 0, output = usage.completion_tokens ?? 0, cached = tm.cache_n ?? usage.prompt_tokens_details?.cached_tokens ?? 0; this.chatTokens = prompt + output;
+    const end = Date.now(), prompt = usage.prompt_tokens ?? 0, output = usage.completion_tokens ?? 0, cached = tm.cache_n ?? usage.prompt_tokens_details?.cached_tokens ?? 0; if (!o.posto) this.occupa = this.chatTokens = prompt + output;
     const evaluated = tm.prompt_n ?? Math.max(0, prompt - cached), ppSpeed = tm.prompt_per_second || (first ? evaluated / Math.max(.05, (first - t0) / 1000) : 0), tgSpeed = tm.predicted_per_second || (first && output ? output / Math.max(.05, (end - first) / 1000) : 0);
-    this.learnRead(evaluated, ppSpeed); if (output > 20) this.speed.write = this.speed.write ? this.speed.write * .6 + tgSpeed * .4 : tgSpeed;
+    this.learnRead(evaluated, ppSpeed); if (output > 20 && !this.presi.size) this.speed.write = this.speed.write ? this.speed.write * .6 + tgSpeed * .4 : tgSpeed;
     const list = calls.filter(Boolean); for (const c of list) c.id ||= "c" + crypto.randomBytes(5).toString("hex");
     return { content, reasoning, toolCalls: list, finish, stats: { prompt, cached, evaluated, output, ppSpeed, tgSpeed, firstTokenMs: (first || end) - t0, totalMs: end - t0, ...(!own && tm.cache_n === undefined && !usage.prompt_tokens_details?.cached_tokens ? { blind: true } : {}) } };
   }
 }
+/** Il motore di questo programma: ce n'è uno solo. */
+export const engine = new Engine();

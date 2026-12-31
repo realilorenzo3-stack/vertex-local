@@ -6,12 +6,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { DIRS, type Effort } from "./config.ts";
 import { pm, tr } from "./lingua.ts";
+// @ts-ignore: file condiviso con il browser
+import { nomeAgente } from "../ui/parole.js";
+/** Come si chiama scrivendo @: il nome che si legge, senza spazi né accenti. */
+export const menzione: (a: Pick<Agente, "id" | "nome" | "da">) => string = nomeAgente;
 
 export interface Agente { id: string; nome: string; descrizione: string; strumenti?: string[]; ragionamento?: Effort; testo: string; da: "base" | "mio" | "progetto"; file?: string }
 export interface Comando { id: string; descrizione: string; testo: string; da: "base" | "mio" | "progetto"; file?: string }
 
 /** Nomi di strumenti usati da altri programmi. */
-const NOTI: Record<string, string[]> = { read: ["read"], grep: ["search"], glob: ["list"], ls: ["list"], edit: ["edit"], multiedit: ["edit"], write: ["write"], bash: ["run"], websearch: ["web_search"], webfetch: ["web_read"], task: ["delegate"], tutti: [], nessuno: [] };
+const NOTI: Record<string, string[]> = { read: ["read"], grep: ["search"], glob: ["list"], ls: ["list"], edit: ["edit"], multiedit: ["edit"], write: ["write"], bash: ["run"], websearch: ["web_search"], webfetch: ["web_read"], task: ["delegate"], agent: ["delegate"], tutti: [], nessuno: [] };
 
 /** Intestazione fra due righe ---: solo coppie nome: valore ed elenchi semplici. */
 export function intestazione(t: string): { campi: Record<string, string>; testo: string } {
@@ -34,14 +38,15 @@ function leggiAgente(file: string, da: Agente["da"]): Agente | undefined {
 }
 const LETTURA = ["list", "search", "read", "explore", "recall"];
 const BASE = (): Agente[] => [
+  { id: "agente", nome: pm("Agente"), descrizione: pm("Qualunque compito, con tutti gli strumenti della chat"), da: "base", testo: "" },
   { id: "revisore", nome: pm("Revisore"), descrizione: pm("Rilegge il codice e segnala i difetti, senza modificare nulla"), strumenti: [...LETTURA, "run"], da: "base",
     testo: pm("Fai la revisione del codice. Cerca difetti veri: errori, casi limite, perdite di dati, problemi di sicurezza. Per ognuno indica file:riga, che cosa succede e con quali dati, e la correzione in una frase. Metti prima i più gravi. Usa run solo per comandi che leggono, come git diff. Se non trovi nulla di serio dillo, senza riempire.") },
   { id: "collaudatore", nome: pm("Collaudatore"), descrizione: pm("Scrive i test che mancano e li esegue finché passano"), da: "base",
     testo: pm("Ti occupi dei test. Guarda prima come sono fatti quelli già presenti e segui lo stesso stile. Prova il comportamento, non i dettagli interni. Esegui i test dopo averli scritti. Se un test scopre un errore nel codice, segnalalo: non piegare il test per farlo passare.") },
   { id: "ricercatore", nome: pm("Ricercatore"), descrizione: pm("Cerca sul web, confronta le fonti e cita gli indirizzi"), strumenti: ["web_search", "web_read", "explore", "recall"], da: "base",
     testo: pm("Fai ricerche sul web. Leggi le pagine, non fermarti ai titoli dei risultati. Confronta almeno due fonti per i fatti importanti e scrivi l'indirizzo accanto a ogni fatto. Se le fonti non sono d'accordo, dillo. Separa ciò che hai trovato da ciò che deduci.") },
-  { id: "redattore", nome: pm("Redattore"), descrizione: pm("Scrive e corregge testi. Senza strumenti: il contesto resta tutto per il testo"), strumenti: [], da: "base",
-    testo: pm("Scrivi e correggi testi. Frasi brevi, parole comuni, niente formule vuote. Mantieni la voce di chi scrive. Quando correggi un testo consegna la versione corretta e poi, in poche righe, le modifiche che ne cambiano il senso.") },
+  { id: "redattore", nome: pm("Redattore"), descrizione: pm("Scrive e corregge testi e documenti"), da: "base",
+    testo: pm("Scrivi e correggi testi. Se parlano di un progetto o di un file, leggilo prima e scrivi solo ciò che hai verificato. Frasi brevi, parole comuni, niente formule vuote. Mantieni la voce di chi scrive. Quando correggi un testo consegna la versione corretta e poi, in poche righe, le modifiche che ne cambiano il senso.") },
 ];
 const COMANDI_BASE = (): Comando[] => [
   { id: pm("spiega"), descrizione: pm("Spiega come funziona un progetto o un file"), da: "base", testo: pm("Spiegami come funziona $ARGOMENTI. Parti da che cosa fa, poi i pezzi principali con file:riga, poi il percorso di una richiesta tipica. Se non ho indicato nulla, spiega l'intero progetto.") },

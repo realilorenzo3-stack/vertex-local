@@ -8,7 +8,7 @@ const lancia = (args: string[], dati: string, lingua = "") => new Promise<{ c: n
 test("comandi con la barra: ogni nome inglese porta a un comando solo, e quelli italiani restano", () => {
   const id = N.COMANDI.map(c => c[0]), en = N.COMANDI.map(c => c[1]); assert.equal(new Set(id).size, id.length); assert.equal(new Set(en).size, en.length);
   for (const [i, e] of N.COMANDI) { assert.ok(!id.includes(e) || e === i, `${e} è già il nome italiano di un altro comando`); assert.equal(i === e ? i : N.ALTRI[e], i); assert.equal(N.nomeDi(i), i); assert.equal(inglese(() => N.nomeDi(i)), e); } for (const x of Object.values(N.ALTRI)) assert.ok(id.includes(x), x);
-  assert.deepEqual(["ask", "files", "plan", "never", "chiedi", "boh"].map(x => N.valore("conferme", x)), ["chiedi", "file", "piano", "mai", "chiedi", "boh"]); assert.deepEqual(["minimal", "normal", "high", "alto"].map(x => N.valore("ragionamento", x)), ["minimo", "normale", "alto", "alto"]); assert.equal(N.valore("tema", "constructor"), "constructor");
+  assert.deepEqual(["ask", "files", "plan", "never", "chiedi", "boh"].map(x => N.valore("conferme", x)), ["chiedi", "file", "piano", "mai", "chiedi", "boh"]); assert.deepEqual(["minimal", "normal", "high", "alto"].map(x => N.valore("ragionamento", x)), ["minimo", "normale", "alto", "alto"]); assert.deepEqual(["automatic", "auto", "automatica", "262144"].map(x => N.valore("finestra", x)), ["0", "0", "0", "262144"]); assert.equal(N.valore("tema", "constructor"), "constructor");
   assert.deepEqual([["on", false], ["acceso", true], ["off", true], ["spenti", true], ["", true], ["", false]].map(([x, ora]) => N.acceso(x as string, ora as boolean)), [true, true, false, false, false, true]);
   // Un comando dell'utente si nasconde solo se si chiama come uno di quelli che si vedono.
   assert.ok(N.riservato("verifica") && !N.riservato("check")); assert.ok(inglese(() => N.riservato("check") && N.riservato("verifica") && !N.riservato("deploy")));
@@ -51,7 +51,7 @@ test("terminale: comandi e valori delle due lingue in tutte e due le lingue", as
       await f.vede(l === "it" ? /contesto vuoto|di 16k/ : /empty context|of 16k/); await new Promise(r => setTimeout(r, 300)); const prove = [["/aiuto", "/help", nomi.aiuto], ["/conferme piano", "/approvals plan", nomi.conferme], ["/approvals ask", "/conferme chiedi", nomi.chiede], ["/ragionamento alto", "/thinking high", nomi.pensa], ["/web on", "/web acceso", nomi.web], ["/web off", "/web spento", nomi.via], ["/approvals x", "/conferme x", nomi.sbaglio], ["/new", "/nuova", nomi.vuota]] as [string, string, RegExp][];
       // Prima tutti con un nome e poi tutti con l'altro: lo stesso avviso due volte di fila è già sullo schermo e non si riscrive.
       for (const k of [0, 1] as const) for (const x of prove) await f.comando(x[k], x[2]);
-      await f.batti("/he"); if (l === "en") { await f.vede(/\/helpers/); await f.batti("lp"); await f.comando("", /Keys/); } else { await f.batti("lp"); await f.comando("", /Tasti/); } await f.esci();
+      await f.batti(l === "en" ? "/ag" : "/he"); if (l === "en") { await f.vede(/\/agents/); await f.batti("\x7f\x7fhelp"); await f.comando("", /Keys/); } else { await f.batti("lp"); await f.comando("", /Tasti/); } await f.esci();
     } finally { f.p.kill(); }
   }
 });

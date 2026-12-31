@@ -26,8 +26,8 @@ export function benvenuto(w: number, o: { nome: string; versione: string; modell
 export function utente(testo: string, w: number, note: string[] = []): string[] {
   const l = avvolgi(testo || tr("(solo allegati)"), w - 4), n = w; return ["", ...l.map((r, i) => f("utente", riempi((i ? "   " : t("celeste", " › ")) + r, n))), ...note.map(x => t("tenue", "   " + taglia(x, w - 4))), ""];
 }
-export function strumento(nome: string, args: any, w: number, esito = "", stato: "ok" | "errore" | "attesa" = "ok", spazio = ""): string {
-  const punto = stato === "errore" ? t("rosso", "●") : stato === "attesa" ? t("tenue", "○") : t("celeste", "●"), et = nomeStrumento(nome), posto = w - largh(spazio) - largh(et) - 4 - (esito && stato !== "errore" ? largh(esito) + 2 : 0), a = argText(nome, args), arg = nome === "read" || nome === "edit" || nome === "write" ? tagliaInizio(a, Math.max(8, posto)) : taglia(a, Math.max(8, posto));
+export function strumento(nome: string, args: any, w: number, esito = "", stato: "ok" | "errore" | "attesa" = "ok", spazio = "", et: string = nomeStrumento(nome)): string {
+  const punto = stato === "errore" ? t("rosso", "●") : stato === "attesa" ? t("tenue", "○") : t("celeste", "●"), posto = w - largh(spazio) - largh(et) - 4 - (esito && stato !== "errore" ? largh(esito) + 2 : 0), a = argText(nome, args), arg = nome === "read" || nome === "edit" || nome === "write" ? tagliaInizio(a, Math.max(8, posto)) : taglia(a, Math.max(8, posto));
   return aiLati(`${spazio}${punto} ${et} ${t("codice", arg)}`, esito && stato !== "errore" ? t("tenue", esito) : "", w);
 }
 const LINGUE: Record<string, string> = { ts: "typescript", tsx: "typescript", js: "javascript", mjs: "javascript", jsx: "javascript", py: "python", rs: "rust", cs: "csharp", md: "markdown", yml: "yaml", sh: "bash", ps1: "powershell", h: "cpp", html: "xml", vue: "xml", svg: "xml", kt: "kotlin", rb: "ruby" };

@@ -1,5 +1,5 @@
 import { TMP } from "./setup.ts"; import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs"; import path from "node:path";
-const { autoCtx } = await import("../src/backends/llama.ts"), { listModels, weigh } = await import("../src/models.ts"), { DIRS, loadSettings, saveSettings } = await import("../src/config.ts");
+const { autoCtx, llamaArgs, ownCache, ownCtx, riduci } = await import("../src/backends/llama.ts"), { listModels, weigh } = await import("../src/models.ts"), { DIRS, loadSettings, saveSettings } = await import("../src/config.ts");
 const { catalogo } = await import("../src/consigli.ts"), consigliati = (nostro: boolean) => catalogo(Infinity, nostro).map(c => c.id);
 /** Un GGUF minimo: metadati e intestazioni dei tensori, senza pesi veri. */
 function gguf(name: string, kv: Record<string, any>, tensors: string[]) {
@@ -17,6 +17,22 @@ test("memoria del contesto calcolata strato per strato (Gemma 4: pochi strati gl
 test("finestra automatica: ampia quando costa poco, ridotta quando toglierebbe spazio al modello", () => {
   const moe: any = { moe: true, ctxTrain: 1048576 }, q = { experts: 9312, lazy: 10987, rest: 2004, kvPerToken: 22528, kvFixed: 0 }, dense: any = { ctxTrain: 262144 }, d = { experts: 0, lazy: 0, rest: 4000, kvPerToken: 65536, kvFixed: 0 };
   assert.equal(autoCtx(moe, 7300, q), 65536); assert.ok(autoCtx(moe, 5000, q) < 65536); assert.equal(autoCtx(dense, 7300, d), 65536); assert.ok(autoCtx(dense, 6000, d) < 65536); assert.equal(autoCtx({ ctxTrain: 8192 } as any, 7300, d), 8192); assert.equal(autoCtx(dense, undefined, undefined), 32768);
+});
+test("finestra oltre 131.072: solo a mano, solo con i modelli misurati, e mai più di quanto ci sta", () => {
+  const q: any = { path: "q.gguf", arch: "qwen4exp", moe: true, engram: true, sizeGB: 21, ctxTrain: 1048576, mmproj: "f.gguf" }, w = { experts: 9312, lazy: 10987, rest: 2004, kvPerToken: 22528, kvFixed: 0 }, i: any = { path: "i.gguf", arch: "inkling2_loop", moe: true, ctxTrain: 1048576 }, k = { experts: 6915, lazy: 0, rest: 1166, kvPerToken: 32768, kvFixed: 800, win: 1024 };
+  const g: any = { path: "g.gguf", arch: "gemma4", moe: true, sizeGB: 14.2, ctxTrain: 262144 }, wg = { experts: 12251, lazy: 0, rest: 1323, kvPerToken: 20480, kvFixed: 1000, win: 1024 }, r = (m: any, x: any, mb: number, c = 524288, foto = false) => riduci(m, c, foto, mb, x, true);
+  assert.deepEqual([7581, 7340, 7000, 6600, 6000].map(mb => r(q, w, mb)), [524288, 524288, 524288, 393216, 262144]); assert.deepEqual([r(i, k, 7581), r(g, wg, 7581), r(q, w, 7581, 100000), r(q, w, 7581, 32768)], [262144, 131072, 100000, 32768]); assert.equal(ownCtx(q, 16000, w, false, 30000, false), 131072);
+  // Le foto le legge il processore: la finestra resta quella, altrimenti la chat dovrebbe buttare via metà di ciò che ricorda.
+  const a = (ctx: number, vision = false, own = true) => llamaArgs({ model: q, ctx, vision }, 7581, w, 20, own, false), v = (x: string[], o: string) => x[x.indexOf(o) + 1]; assert.equal(r(q, w, 7581, 524288, true), 524288); assert.ok(a(524288, true).includes("--no-mmproj-offload") && !a(131072, true).includes("--no-mmproj-offload"));
+  assert.deepEqual([a(131072), a(262144), a(524288), a(262144, false, false)].map(x => v(x, "-ctk")), ["q8_0", "q4_0", "q4_0", "q8_0"]); assert.deepEqual([7581, 7340, 7000].map(mb => { const c = ownCache(q, 524288, false, mb, w, false); return [c.ub, c.cache >= 250]; }), [[3072, true], [2048, true], [1024, true]]); assert.throws(() => a(1048576), /VRAM insufficiente/);
+  // Con il motore ufficiale: fino a 131.072 decide l'utente, oltre solo se resta tutto sulla scheda. Senza sapere quanta memoria c'è non si va oltre.
+  const d: any = { ctxTrain: 1048576 }, wd = { experts: 0, lazy: 0, rest: 4000, kvPerToken: 8192, kvFixed: 0 }, u = (c: number, mb?: number) => riduci(d, c, false, mb, wd, false); assert.deepEqual([u(262144, 7500), u(524288, 7500), u(524288, 5000), u(131072, 3000), u(524288)], [262144, 524288, 65536, 131072, 131072]);
+  assert.deepEqual([600000, 524288, 0, 100].map(ctx => saveSettings({ ctx }).ctx), [524288, 524288, 0, 2048]); fs.rmSync(path.join(DIRS.data, "settings.json"));
+});
+test("finestra ampia: alla seconda domanda non si rileggono decine di migliaia di token di brani", async () => {
+  const { composeUser } = await import("../src/context.ts"), text = Array.from({ length: 12000 }, (_, i) => `Il magazzino ${i} riceve le consegne il giorno ${i % 28 + 1} e poi le manda alla filiale vicina.`).join("\n\n"), count = async (t: string) => Math.ceil(t.length / 3), d: any = { id: "g", chat: "x", name: "grande.txt", kind: "txt", text, path: "", tokens: await count(text), pages: 0 };
+  const n = async (ctx: number, nuovo: boolean) => count((await composeUser({ ctx, count } as any, "In quale giorno riceve il magazzino?", nuovo ? [d] : [], [d], [])).sent), [stretta, ampia] = [await n(131072, false), await n(524288, false)];
+  assert.equal(ampia, stretta); assert.ok(ampia > 9000 && ampia < 17000, String(ampia)); assert.ok(await n(524288, true) > 3 * await n(131072, true), "il primo messaggio invece usa la finestra che c'è");
 });
 test("impostazioni della 0.1: la finestra fissa di serie diventa automatica, una scelta diversa resta", () => {
   const f = path.join(DIRS.data, "settings.json"); fs.writeFileSync(f, '{"ctx":32768,"model":"x"}'); assert.equal(loadSettings().ctx, 0); assert.equal(loadSettings().model, "x"); saveSettings({ ctx: 32768 }); assert.equal(loadSettings().ctx, 32768);
