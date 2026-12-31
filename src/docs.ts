@@ -1,8 +1,13 @@
 // Estrae il testo dagli allegati e, se sono lunghi, sceglie solo i brani utili alla domanda.
 import zlib from "node:zlib";
 import path from "node:path";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import { sistema } from "./sistema/index.ts";
+import { impagina } from "./sistema/ocr.ts";
 import { leggi } from "./testo.ts";
-import { linguaChat, pm } from "./lingua.ts";
+import { linguaChat, pm, tr } from "./lingua.ts";
 
 const MAX_XML = 200 << 20;
 /** Lettore ZIP minimo (docx, xlsx, pptx sono ZIP). */
@@ -68,25 +73,65 @@ function xlsx(z: Map<string, () => Buffer>) {
 const pptx = (z: Map<string, () => Buffer>) => [...z.keys()].filter(k => /^ppt\/slides\/slide\d+\.xml$/.test(k)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
   .map((k, i) => `## Diapositiva ${i + 1}\n` + z.get(k)!().toString("utf8").replace(/<\/a:p>/g, "\n").replace(/<[^>]+>/g, "")).map(ent).join("\n");
 
-async function pdf(buf: Buffer) {
+/** Il PDF contiene solo immagini e il riconoscimento del testo non ha trovato niente, o qui non funziona: restano le pagine da guardare. */
+export class SoloImmagini extends Error { pagine: number; constructor(pagine: number, perche: string) { super(pm("questo PDF contiene solo immagini e non riesco a riconoscere il testo") + (perche ? ` (${perche})` : "")); this.pagine = pagine; } }
+/** Le pagine lette dal sistema operativo a partire da un file provvisorio, che poi si toglie. Con "immagini" non le legge: le disegna, e restituisce i file PNG. */
+async function conPagine<T>(buf: Buffer, f: (file: string, dir: string) => Promise<T>): Promise<T> {
+  // Il percorso vero: sui PC con un nome utente lungo la cartella provvisoria è scritta abbreviata (NOMEUT~1), e Windows così non apre il file.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "vertex-"))); try { const p = path.join(dir, "documento.pdf"); fs.writeFileSync(p, buf); return await f(p, dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+export const disegnaPagine = (buf: Buffer, pagine: number[]): Promise<Buffer[]> => conPagine(buf, async (file, cartella) => (await sistema.pagine({ file, pagine, cartella })).map(x => fs.readFileSync(path.join(cartella, `pagina-${x.pagina}.png`))));
+const piene = (t: string) => t.replace(/\s/g, "").length;
+/** Le immagini coprono buona parte della pagina? Serve per le scansioni con sopra un po' di testo vero, come il timbro di un protocollo. */
+async function quasiTuttaImmagine(lib: any, pg: any): Promise<boolean> {
+  const { OPS } = lib, { fnArray: f, argsArray: a } = await pg.getOperatorList(), per = (m: number[], n: number[]) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3]], pila: number[][] = []; let m = [1, 0, 0, 1], area = 0;
+  for (let i = 0; i < f.length; i++) {
+    if (f[i] === OPS.save) pila.push(m); else if (f[i] === OPS.restore) m = pila.pop() || m; else if (f[i] === OPS.transform) m = per(m, a[i]); else if (f[i] === OPS.paintFormXObjectBegin) { pila.push(m); if (a[i]?.[0]) m = per(m, a[i][0]); } else if (f[i] === OPS.paintFormXObjectEnd) m = pila.pop() || m;
+    else if ([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject].includes(f[i])) area += Math.abs(m[0] * m[3] - m[1] * m[2]);
+  }
+  const [x, y, x2, y2] = pg.view; return area > (x2 - x) * (y2 - y) * .4;
+}
+/** Le scansioni già lette: il modello può aprire lo stesso file più volte, e riconoscerlo ogni volta sarebbe tempo perso. */
+const lette = new Map<string, { testi: Map<number, string>; perche: string }>();
+/** Riceve ciò che c'è da dire a chi aspetta: una scansione lunga, o la prima su un Mac, può richiedere molti secondi. */
+export type Racconta = (x: string) => void;
+const TACE = 2500; // sotto questo tempo non serve spiegare niente
+async function riconosci(buf: Buffer, pagine: number[], dico?: Racconta): Promise<{ testi: Map<number, string>; perche: string }> {
+  const k = crypto.createHash("sha256").update(buf).digest("hex"), gia = lette.get(k); if (gia) return gia; let r = { testi: new Map<number, string>(), perche: "" };
+  let fatte = 0, tardi = false; const parla = () => { if (tardi && dico) dico(fatte && pagine.length > 1 ? tr`Riconosco il testo della scansione: pagina ${fatte} di ${pagine.length}` : !fatte && sistema.attesaScansione() || tr("Riconosco il testo della scansione")); }, t = setTimeout(() => { tardi = true; parla(); }, TACE);
+  try { r.testi = new Map((await conPagine(buf, file => sistema.pagine({ file, pagine, avanza: n => { fatte = n; parla(); } }))).map(f => [f.pagina, impagina(f)])); } catch (e) { r.perche = (e as Error).message; return r; } finally { clearTimeout(t); }
+  if (lette.size >= 8) lette.delete(lette.keys().next().value!); lette.set(k, r); return r;
+}
+async function pdf(buf: Buffer, dico?: Racconta) {
   // Nel pacchetto manca la parte che disegna le pagine: per il testo non serve, e l'avviso di pdfjs rovinerebbe lo schermo del terminale.
   const { warn, log } = console; console.warn = console.log = () => {}; let lib: any; try { lib = await import("pdfjs-dist/legacy/build/pdf.mjs"); } finally { console.warn = warn; console.log = log; }
   const task = lib.getDocument({ data: new Uint8Array(buf), verbosity: 0, isEvalSupported: false, useSystemFonts: true });
-  const doc = await task.promise; let out = "";
+  const doc = await task.promise.catch((e: any) => { throw e?.name === "PasswordException" ? new Error(pm("questo PDF è protetto da una password: aprilo, salvane una copia senza password e allega quella")) : e?.name === "InvalidPDFException" ? new Error(pm("questo PDF è rovinato o incompleto: aprilo con un altro programma e salvane una copia")) : e; }), testi: string[] = [], guarda: number[] = [], vuote: number[] = [];
   try {
     for (let i = 1; i <= doc.numPages; i++) {
       const pg = await doc.getPage(i), c = await pg.getTextContent(); let t = "", y: number | undefined;
       for (const it of c.items) { if (!("str" in it)) continue; if (y !== undefined && Math.abs(it.transform[5] - y) > 3 && !t.endsWith("\n")) t += "\n"; t += it.str; if (it.hasEOL) t += "\n"; y = it.transform[5]; }
-      out += `[pagina ${i}]\n${t.trim()}\n\n`; pg.cleanup();
+      // Poche lettere: può essere una scansione, con al massimo la firma del programma che l'ha fatta ("Scansionato con…") o il timbro di un protocollo.
+      testi.push(t.trim()); const n = piene(t); if (n < 100 || n < 600 && await quasiTuttaImmagine(lib, pg)) guarda.push(i); pg.cleanup();
     }
-    return { text: out, pages: doc.numPages as number };
+    let scansioni = 0, perche = ""; if (guarda.length) {
+      const r = await riconosci(buf, guarda, dico); perche = r.perche;
+      for (const i of guarda) { const t = r.testi.get(i) || "", prima = piene(testi[i - 1]); if (piene(t) > Math.max(prima * 1.2, 2)) { testi[i - 1] = t; scansioni++; } else if (prima < 40 && await doc.getPage(i).then((p: any) => quasiTuttaImmagine(lib, p))) vuote.push(i); }
+      if (testi.reduce((s, t) => s + piene(t), 0) < 20 || !scansioni && vuote.length === testi.length) throw new SoloImmagini(doc.numPages, perche);
+    }
+    return { text: testi.map((t, i) => `[pagina ${i + 1}]\n${t}\n\n`).join(""), pages: doc.numPages as number, scansioni, vuote };
   } finally { await task.destroy(); }
 }
 
+/** Tipo di un documento letto riconoscendo le immagini: al modello si dice, perché qualche carattere può essere sbagliato. */
+export const SCANSIONE = "scansione", DA_SCANSIONE = () => pm("testo riconosciuto da una scansione: qualche lettera o cifra può essere sbagliata");
 export const IMAGE = /\.(png|jpe?g|webp|gif|bmp)$/i;
-export async function extract(name: string, buf: Buffer): Promise<{ text: string; pages: number; kind: string }> {
-  const ext = path.extname(name).toLowerCase(); let text = "", pages = 0;
-  if (ext === ".pdf") { ({ text, pages } = await pdf(buf)); if (text.replace(/\[pagina \d+\]|\s/g, "").length < 20) throw new Error(pm("questo PDF contiene solo immagini (scansione): non c'è testo da leggere")); }
+/** Che cosa dire all'utente delle pagine in cui non si è trovato testo. */
+export const avvisoVuote = (nome: string, vuote: number[]): string => !vuote.length ? "" : vuote.length === 1 ? tr`${nome}: la pagina ${vuote[0]} è un'immagine e non ci ho trovato testo. Se c'è qualcosa scritto a mano o un disegno, allegala come foto.` : tr`${nome}: ${vuote.length} pagine sono immagini e non ci ho trovato testo (${vuote.slice(0, 12).join(", ")}${vuote.length > 12 ? "…" : ""}). Se ci sono scritte a mano o disegni, allegale come foto.`;
+/** scansioni: pagine lette riconoscendo il testo da un'immagine. vuote: pagine che sono immagini e in cui non se n'è trovato. */
+export async function extract(name: string, buf: Buffer, dico?: Racconta): Promise<{ text: string; pages: number; kind: string; scansioni: number; vuote: number[] }> {
+  const ext = path.extname(name).toLowerCase(); let text = "", pages = 0, scansioni = 0, vuote: number[] = [];
+  if (ext === ".pdf") ({ text, pages, scansioni, vuote } = await pdf(buf, dico));
   else if (ext === ".docx") text = docx(unzip(buf)); else if (ext === ".xlsx" || ext === ".xlsm") text = xlsx(unzip(buf)); else if (ext === ".pptx") text = pptx(unzip(buf));
   else {
     const l = leggi(buf); if (!l) throw new Error(pm("formato non supportato")); text = l.testo.replace(/^\ufeff/, "");
@@ -94,7 +139,7 @@ export async function extract(name: string, buf: Buffer): Promise<{ text: string
   }
   text = text.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (!text) throw new Error(pm("il file non contiene testo"));
-  return { text, pages, kind: ext.slice(1) || "txt" };
+  return { text, pages, kind: scansioni ? SCANSIONE : ext.slice(1) || "txt", scansioni, vuote };
 }
 export const htmlText = (h: string) => ent(h.replace(/<(script|style|noscript|svg|head|nav|footer)\b.*?<\/\1>/gis, " ").replace(/<h([1-6])[^>]*>/gi, (_, n) => "\n" + "#".repeat(+n) + " ").replace(/<li[^>]*>/gi, "\n- ").replace(/<\/(p|div|h\d|tr|section|article|ul|ol)>|<br[^>]*>/gi, "\n").replace(/<[^>]+>/g, " ")).replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 
@@ -114,20 +159,24 @@ export function chunk(text: string, size = 900): Chunk[] {
 // Parole che non dicono di che cosa si parla. Con quelle inglesi il brano giusto è il primo nell'82,9% delle domande invece del 74,2% (654 domande su 60 documenti); in italiano non cambia nulla.
 const STOP = new Set("il lo la i gli le un uno una di a da in con su per tra fra e o ma se che chi cui non come dove quando quanto quale quali cosa del della dei delle degli dello al alla ai alle agli nel nella nei nelle dal dalla sul sulla è sono ha hanno questo questa mi ti si ci qual era erano sia stato stata essere avere fare fatto puoi dimmi ricordi ricordami detto dicevo prima ancora anche poi piu molto gia solo vorrei the of to and in is a for on what which how are does that this these those with from it its be been was were have has had do did can could should would will you your my we our they their or as at by not if when where who why tell about there any want know explain show give please".split(" "));
 export const terms = (s: string) => (s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").match(/[\p{L}\p{N}]+/gu) || []).filter(w => !STOP.has(w)).map(w => /\d/.test(w) || w.length < 5 ? w : w.slice(0, Math.max(4, w.length - 2)));
+/** Ordina i brani per quanto somigliano alla domanda (BM25). Una parola con accanto un numero ("giorno 20", "pagina 58", "articolo 5") vale anche come coppia: da solo, 20 si trova ovunque. */
 export function rank(chunks: Chunk[], query: string): { c: Chunk; s: number }[] {
-  const q = [...new Set(terms(query))], tf = chunks.map(c => { const m = new Map<string, number>(); const t = terms(c.text); for (const w of t) m.set(w, (m.get(w) || 0) + 1); return { m, n: t.length }; });
+  const parole = terms(query), cifra = (w = "") => /^\d+$/.test(w), coppie = new Set(parole.flatMap((w, i) => i && cifra(w) !== cifra(parole[i - 1]) ? [parole[i - 1] + " " + w] : [])), q = [...new Set(parole), ...coppie];
+  const tf = chunks.map(c => { const m = new Map<string, number>(), t = terms(c.text), piu = (w: string) => m.set(w, (m.get(w) || 0) + 1); t.forEach((w, i) => { piu(w); if (coppie.size && i && coppie.has(t[i - 1] + " " + w)) piu(t[i - 1] + " " + w); }); return { m, n: t.length }; });
   const avg = tf.reduce((s, x) => s + x.n, 0) / (tf.length || 1) || 1, df = new Map(q.map(w => [w, tf.filter(x => x.m.has(w)).length]));
   return chunks.map((c, i) => ({ c, s: q.reduce((s, w) => { const f = tf[i].m.get(w) || 0, d = df.get(w)!; return f ? s + Math.log(1 + (chunks.length - d + 0.5) / (d + 0.5)) * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * tf[i].n / avg)) : s; }, 0) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s);
 }
 const WHOLE = /\b(riassum\w*|riassunto|sintesi|sintetizza\w*|panoramica|di (?:che )?cosa (?:parla|tratta)|summar\w*|overview)\b/i;
-/** Sceglie i brani entro il numero di caratteri dato. Per i riassunti prende campioni distribuiti su tutto il testo. */
-export function pick(text: string, query: string, maxChars: number, skip: Set<number> = new Set()): { ids: number[]; text: string; total: number; sampled: boolean } {
+/** Sceglie i brani entro il numero di caratteri dato. Per i riassunti prende campioni distribuiti su tutto il testo.
+ *  riempi: un documento appena allegato e troppo lungo. Ai brani trovati si aggiungono l'inizio, la fine e altri a distanza regolare: "come finisce?" non contiene parole da cercare. */
+export function pick(text: string, query: string, maxChars: number, skip: Set<number> = new Set(), riempi = false): { ids: number[]; text: string; total: number; sampled: boolean } {
   const all = chunk(text), left = all.filter(c => !skip.has(c.i)); let order = WHOLE.test(query) ? [] : rank(left, query).map(x => x.c); const sampled = !order.length;
-  if (sampled) { const n = Math.max(1, Math.min(left.length, Math.floor(maxChars / 950))); order = [...new Set(Array.from({ length: n }, (_, k) => left[Math.floor(k * left.length / n)]))].filter(Boolean); }
+  if (sampled) { const n = Math.max(1, Math.min(left.length, Math.floor(maxChars / 950))); order = [...new Set(Array.from({ length: n }, (_, k) => left[Math.floor(k * left.length / n)]))].filter(Boolean); if (riempi && left.length > n) order = [...new Set([left[0], left.at(-1)!, ...order])]; }
   const got: Chunk[] = []; let used = 0;
   for (const c of order) { if (used + c.text.length > maxChars) { if (got.length) break; } got.push(c); used += c.text.length + 8; }
   // Pochi brani trovati: aggiunge quelli vicini, che spesso completano il discorso.
   if (!sampled && got.length < 3) for (const g of [...got]) for (const c of [all[g.i + 1], all[g.i - 1]]) if (c && !skip.has(c.i) && !got.includes(c) && used + c.text.length <= maxChars) { got.push(c); used += c.text.length + 8; }
+  if (riempi && !sampled) { const passo = Math.max(1, left.length / Math.max(1, Math.floor((maxChars - used) / 950))); for (const c of [left.at(-1), left[0], ...got.flatMap(g => [all[g.i + 1], all[g.i - 1]]), ...Array.from({ length: Math.ceil(left.length / passo) }, (_, k) => left[Math.floor(k * passo)])]) if (c && !skip.has(c.i) && !got.includes(c) && used + c.text.length <= maxChars) { got.push(c); used += c.text.length + 8; } }
   got.sort((a, b) => a.i - b.i);
   return { ids: got.map(c => c.i), total: all.length, sampled, text: got.map((c, k) => (k && got[k - 1].i !== c.i - 1 ? "[…]\n" : "") + c.text).join("\n") };
 }

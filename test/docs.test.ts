@@ -8,6 +8,7 @@ test("pdf: testo e numero di pagina", async () => {
   const r = await extract("a.pdf", Buffer.from(b)); assert.equal(r.pages, 1); assert.match(r.text, /\[pagina 1\]\nFattura numero 4471/);
 });
 test("binari e file vuoti rifiutati", async () => { await assert.rejects(extract("a.exe", Buffer.from([1, 0, 2])), /non supportato/); await assert.rejects(extract("a.txt", Buffer.from("  ")), /non contiene testo/); });
+test("pdf rovinato: si dice che cosa fare", async () => { await assert.rejects(extract("a.pdf", Buffer.from("%PDF-1.4\nniente")), /rovinato o incompleto/); });
 test("testo ANSI italiano", async () => assert.equal((await extract("a.txt", Buffer.from([0x70, 0x65, 0x72, 0x63, 0x68, 0xe9]))).text, "perché"));
 const long = Array.from({ length: 200 }, (_, i) => `Articolo ${i}. Disposizioni generali numero ${i * 3}, testo di riempimento per rendere lungo il paragrafo.`).join("\n") + "\nLa penale per recesso anticipato ammonta a 750 euro.\n" + "Altro testo finale.\n".repeat(50);
 test("trova il brano giusto e rispetta il limite", () => { const p = pick(long, "Quanto costa la penale di recesso?", 2500); assert.match(p.text, /750 euro/); assert.ok(p.text.length <= 2600); assert.equal(p.sampled, false); });

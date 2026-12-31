@@ -78,8 +78,14 @@ export const impostazioniRotte = (): string => { try { return Date.now() - fs.st
 const clampInt = (v: unknown, lo: number, hi: number, d: number) => {
   const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
 };
-/** La finestra più ampia che si può chiedere. Oltre 131.072 la si sceglie solo a mano. */
+/** La finestra più ampia che si può chiedere. Quella automatica supera 131.072 solo se un documento non ci sta. */
 export const FINESTRA_MASSIMA = 524288;
+/** Le finestre fra cui sceglie quella automatica quando si allarga per un documento, e quella oltre cui il contesto è più compresso e un po' più lento. */
+export const GRADINI = [16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 393216, 524288], GRANDE = 131072;
+/** Token che una finestra accetta: il resto è lo spazio per la risposta. */
+export const utile = (ctx: number): number => ctx - Math.min(4096, Math.floor(ctx / 4));
+/** La finestra più stretta che contiene tanti token, con un po' di margine per le domande che verranno. */
+export const gradino = (serve: number, sta: (c: number) => boolean = () => true): number | undefined => { const l = GRADINI.filter(sta); return l.find(c => utile(c) >= serve * 1.1) || l.find(c => utile(c) >= serve); };
 export function saveSettings(patch: Partial<Settings>): Settings {
   const cur = loadSettings();
   const next: Settings = { ...cur };

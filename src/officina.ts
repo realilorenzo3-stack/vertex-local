@@ -92,7 +92,7 @@ function guardia(cartella: string): Watch { const g = guardie.get(cartella); if 
 const ultimi = new Map<string, { chi: string; nome: string; t: number }>(); let istante = 0;
 
 /** Un banco di lavoro: uno per la chat in ogni turno, uno per ogni agente. turno: il messaggio a cui appartengono le modifiche, per poterle annullare. */
-export function officina(o: { chat: string; turno: number; chi: string; nome: string; compito?: string; approve: Approve; signal: AbortSignal; avvisa: (x: string) => void; finestra?: () => number; fatti?: Fatti }) {
+export function officina(o: { chat: string; turno: number; chi: string; nome: string; compito?: string; approve: Approve; signal: AbortSignal; avvisa: (x: string) => void; finestra?: () => number; fatti?: Fatti; dico?: (x: string) => void }) {
   const s = o.fatti || fatti(), { signal, avvisa } = o, letti = new Map<string, number>(), nato = istante, max = () => toolChars(o.finestra?.()), approve: Approve = c => o.approve(o.chi === "chat" ? c : { ...c, agente: o.nome, chi: o.chi, compito: o.compito?.slice(0, 200) }, signal);
   const snap = (root: string, rel: string, before: Buffer | null, after: Buffer, grande = (before?.length || 0) > 1e7) => { s.sporco = true; s.toccati++; const n = store.addSnap({ chat: o.chat, turn: o.turno, root, path: rel, before: grande ? null : before, after: grande ? SENZA_COPIA : sha(after) }); return () => store.dropSnap(n); };
   const pagina = async (c: Call, chat: Chat) => {
@@ -114,7 +114,7 @@ export function officina(o: { chat: string; turno: number; chi: string; nome: st
       const watch = guardia(chat.workspace); watch.before(); const root = fs.realpathSync(chat.workspace);
       try { const t = await runTool(c.name, c.args, { workspace: chat.workspace, signal, maxChars: max() }); s.altro = true; return t; } finally { for (const x of watch.after()) { snap(root, x.rel, x.before, x.grande ? x.after : dropBom(path.join(root, x.rel), x.before, x.after), x.grande); scritto(path.join(root, x.rel).toLowerCase()); } }
     });
-    const f = chat.workspace && (mine || c.name === "read") ? dove(chat, c.args.path) : "", fa = () => runTool(c.name, c.args, { workspace: chat.workspace, signal, maxChars: max(), snap, ask, recall: (id, q) => recall(chat, id, q, max()) });
+    const f = chat.workspace && (mine || c.name === "read") ? dove(chat, c.args.path) : "", fa = () => runTool(c.name, c.args, { workspace: chat.workspace, signal, maxChars: max(), snap, ask, recall: (id, q) => recall(chat, id, q, max()), dico: o.dico });
     if (!mine) { const t = await fa(); if (f) letti.set(f, istante); return t; }
     return inFila(chat.workspace, signal, async () => {
       const u = ultimi.get(f); if (c.name === "write" && u && u.chi !== o.chi && u.t > nato && (letti.get(f) || 0) < u.t && fs.existsSync(f)) throw new Error(pm`${c.args.path} è stato appena modificato da ${u.nome}: rileggilo, poi cambia solo ciò che serve`);

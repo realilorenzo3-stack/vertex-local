@@ -3,15 +3,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DIRS, loadSettings, type Effort } from "./config.ts";
+import { DIRS, loadSettings, utile, type Effort } from "./config.ts";
 import { sistema } from "./sistema/index.ts";
 import { avvia } from "./processo.ts";
-import { engine, type Msg } from "./engine.ts";
+import { engine, speeds, type Msg } from "./engine.ts";
 import { listModels, type Model } from "./models.ts";
 import { perPrimo } from "./consigli.ts";
 import { lmsModels, serverModels } from "./backends/remote.ts";
 import { store, type Chat, type Doc, type Row } from "./store.ts";
-import { aVuoto, composeUser, daGuardare, GUARDA, maiAperto, makeRoom, measure, metaOf, prudente, sordi, systemPrompt, toMessages, vistoFinora, vuota, VUOTE_MAX, type Usage } from "./context.ts";
+import { affollata, avvisoBrani, aVuoto, composeUser, daGuardare, GUARDA, maiAperto, makeRoom, measure, metaOf, prudente, quotaDoc, servono, sordi, spazioDoc, systemPrompt, toMessages, vistoFinora, vuota, VUOTE_MAX, type Usage } from "./context.ts";
 import { cite, planWhole, readWhole, recall, WANTS_ALL } from "./memory.ts";
 import { clip, leakedCalls, pesoDi, READ_ONLY, repairCall, runTool, toolsOf, type Kit } from "./tools.ts";
 import { espandi } from "./agenti.ts";
@@ -43,6 +43,19 @@ export async function modelFor(id: string): Promise<Model> {
 const mime = (f: string) => ({ ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp" } as any)[path.extname(f).toLowerCase()] || "image/jpeg";
 const imageUrl = (f: string) => `data:${mime(f)};base64,${fs.readFileSync(path.join(DIRS.files, path.basename(f))).toString("base64")}`;
 const num = (n: number) => n.toLocaleString(locale());
+/** Per capire quale finestra serve prima di caricare il modello: 3,3 caratteri per token, un po' meno del vero per non restare corti. */
+const aOcchio = (t: string) => Math.ceil((t || "").length / 3.3);
+/** Un testo incollato così lungo viene trattato come un documento. */
+const LUNGO = 4000;
+const conta = async (d: Doc[]) => { for (const x of d) if (!x.tokens) { x.tokens = await engine.count(x.text); store.setDocTokens(x.id, x.tokens); } return d; };
+/** Carica il modello con la finestra giusta: con quella automatica, abbastanza ampia per i documenti della chat. Prima si stima, poi si contano i token davvero: quasi sempre la stima basta. */
+async function preparaMotore(model: Model, chat: Chat, rows: Row[], fresh: Doc[], text: string, vision: boolean, squadra: number, signal?: AbortSignal, attesa: () => void = () => {}): Promise<void> {
+  const scelta = loadSettings().ctx, rileggi = (n: number) => engine.model?.id === model.id ? engine.rereadSec(n) : n / (speeds()[model.id]?.read || (sistema.unificata ? 120 : 500)), noto = () => engine.state === "pronto" && engine.model?.id === model.id;
+  if (text.length > LUNGO) { fresh = [...fresh, { id: "", chat: chat.id, name: "", kind: "txt", text, path: "", tokens: noto() ? await engine.count(text) : aOcchio(text), pages: 0 }]; text = ""; }
+  const serve = scelta ? undefined : await servono(chat, rows, fresh, text, t => noto() ? engine.count(t) : aOcchio(t), rileggi);
+  if (!engine.pronto(model, scelta, vision, squadra, serve)) attesa(); await engine.ensure(model, scelta, vision, signal, squadra, serve); await conta(fresh.filter(d => d.id));
+  if (serve) { const vero = await servono(chat, rows, fresh, text, t => engine.count(t), rileggi); if (engine.cresce(vero)) { attesa(); await engine.ensure(model, scelta, vision, signal, squadra, vero); } }
+}
 /** La risposta può usare tutto lo spazio libero. Il tetto serve solo contro i modelli che non si fermano più. */
 const maxOut = (u: Usage) => Math.max(256, Math.min(32768, u.ctx - u.total - 64));
 /** Esegue un comando dell'utente (la verifica), con lo stesso limite di tempo degli strumenti ma più lungo. */
@@ -63,44 +76,46 @@ async function giro(chatId: string, input: Input, emit: Emit, approve: Approve, 
   if (!chat.system) { chat.system = systemPrompt(chat); store.updateChat(chatId, { system: chat.system }); }
   const titolo = () => { const t = (input.text || tr("Allegato")).replace(/\s+/g, " ").trim(); store.updateChat(chatId, { title: t.length > 52 ? t.slice(0, 50).trimEnd() + "…" : t }); }, primo = store.rows(chatId)[0]?.id; if (!primo && !store.side(chatId, "lancio").length) titolo();
 
-  if (engine.state !== "pronto" || engine.model?.id !== model.id) emit({ t: "stato", x: tr`Carico ${model.name}`, carica: true });
-  const squadra = chat.team ? richiesti() : 0; if (engine.agentiAlLavoro && !engine.pronto(model, loadSettings().ctx, vision, squadra)) emit({ t: "stato", x: tr("Aspetto che gli agenti finiscano: serve ricaricare il motore") });
-  await engine.ensure(model, loadSettings().ctx, vision, signal, squadra); signal.throwIfAborted();
+  const squadra = chat.team ? richiesti() : 0, asked = espandi(input.text, chat.workspace) ?? input.text; const ids = new Set(input.docs || []), docs = () => store.docs(chatId).filter(d => d.kind !== "img"), allegati = docs().filter(d => ids.has(d.id));
+  await preparaMotore(model, chat, past, allegati, asked, !!vision, squadra, signal, () => emit(engine.agentiAlLavoro ? { t: "stato", x: tr("Aspetto che gli agenti finiscano: serve ricaricare il motore") } : { t: "stato", x: engine.state === "pronto" && engine.model?.id === model.id ? tr("Adatto la finestra a questa chat") : tr`Carico ${model.name}`, carica: true })); signal.throwIfAborted();
   // Gli avvisi restano nella chat, accanto al messaggio: a fine risposta la pagina si ridisegna, e chi legge dopo deve trovarli ancora.
   const avvisi: string[] = []; let userId = 0; const segna = () => { const r = avvisi.length && store.row(chatId, userId); if (r) store.setMeta(userId, { ...metaOf(r), avvisi }); }, avvisa = (x: string) => { avvisi.push(x); emit({ t: "avviso", x }); segna(); };
   if (engine.b?.lento) { avvisa(engine.b.lento); engine.b.lento = undefined; }
   if (await engine.switchTo(chatId)) emit({ t: "stato", x: tr("Chat ripresa dalla memoria") });
 
   // Testo incollato molto lungo: diventa un documento, così entrano solo i brani utili.
-  const asked = espandi(input.text, chat.workspace) ?? input.text; let text = asked; const fresh: Doc[] = []; const ids = new Set(input.docs || []), limit = engine.ctx - Math.min(4096, Math.floor(engine.ctx / 4));
-  if (text.length > 4000 && await engine.count(text) > engine.ctx * PASTE_AS_DOC) {
+  let text = asked; const fresh: Doc[] = [], limit = utile(engine.ctx);
+  if (text.length > LUNGO && await engine.count(text) > engine.ctx * PASTE_AS_DOC) {
     const lines = text.trim().split("\n"), tail = lines.at(-1)!.length < 400 && lines.length > 1 ? lines.pop()! : "", head = !tail && lines[0].length < 400 && lines.length > 1 ? lines.shift()! : "", body = lines.join("\n");
     fresh.push(store.addDoc({ chat: chatId, name: pm("testo incollato"), kind: "txt", text: body, path: "", tokens: await engine.count(body), pages: 0 })); text = tail || head || pm("Riassumi questo testo.");
   }
-  const all = store.docs(chatId).filter(d => d.kind !== "img");
-  for (const d of all) { if (!d.tokens) { d.tokens = await engine.count(d.text); store.setDocTokens(d.id, d.tokens); } if (ids.has(d.id)) fresh.push(d); }
+  const all = await conta(docs()); for (const d of all) if (ids.has(d.id)) fresh.push(d);
+  // Lo spazio si fa prima di comporre il messaggio: così un documento lungo trova posto per intero, e uno tolto adesso può rientrare con questa domanda.
+  const libera = async (o: { at?: number; arrivo?: number; mark?: { name: string; row: number } }) => { const room = await makeRoom(engine, chat!, { signal, ...o, onStart: () => emit({ t: "stato", x: tr("Libero spazio nel contesto") }), onStep: (k, n) => emit({ t: "stato", x: n > 1 ? tr`Riassumo la conversazione, parte ${k} di ${n}` : tr("Riassumo la conversazione") }) }); if (room.did) { emit({ t: "spazio", ...room }); chat = store.chat(chatId)!; } return room; };
+  let prima = past; if (past.length && !from) { const entra = fresh.map(d => d.tokens).filter(n => n <= limit * quotaDoc(chat!)).reduce((a, b) => a + b, 0); if ((await libera({ arrivo: entra ? entra + await engine.count(text) : 0 })).did) prima = store.rows(chatId, chat.keepFrom); }
+  const spazio = await spazioDoc(engine, chat, prima, text), dentro = new Set<string>(); { let n = Math.max(spazio, Math.floor(limit * .35)); for (const d of [...fresh].sort((a, b) => a.tokens - b.tokens)) if (d.tokens <= n) { n -= d.tokens; dentro.add(d.id); } }
 
   // Domande che riguardano tutto il documento: se è più grande dello spazio si legge per intero, a tappe.
   const notes = new Map<string, string>();
   if (WANTS_ALL.test(text)) for (const d of fresh.length ? fresh : all.filter(d => !past.some(r => metaOf(r).docs?.some(x => x.id === d.id && x.mode !== "brani")))) {
-    if (d.tokens <= limit * 0.35) continue; const plan = planWhole(engine, d); if (plan.seconds > WHOLE_MAX_SEC && !/tutto|per intero|complet|\b(whole|entire|all of)\b|in full/i.test(text)) continue;
-    const saved = engine.rereadSec(past.length ? 4000 : 0) > 1 && await engine.mark("lettura"); if (!saved) engine.detach();
+    if (dentro.has(d.id) || !ids.has(d.id) && d.tokens <= Math.max(spazio, limit * .35)) continue; const plan = planWhole(engine, d); if (plan.seconds > WHOLE_MAX_SEC && !/tutto|per intero|complet|\b(whole|entire|all of)\b|in full/i.test(text)) continue;
+    const saved = engine.rereadSec(prima.length ? 4000 : 0) > 1 && await engine.mark("lettura"); if (!saved) engine.detach();
     if (plan.todo) emit({ t: "stato", x: plan.seconds < 60 ? tr`Leggo tutto ${d.name}, circa ${Math.ceil(plan.seconds / 5) * 5} secondi` : tr`Leggo tutto ${d.name}, circa ${Math.ceil(plan.seconds / 60)} minuti` });
     try { notes.set(d.id, await readWhole(engine, d, Math.floor(limit * 0.4 / Math.max(1, fresh.length)), (k, n) => emit({ t: "stato", x: tr`Leggo ${d.name}: parte ${k} di ${n}` }), signal)); } finally { if (saved) { await engine.back("lettura"); engine.dropMark("lettura"); } else await engine.switchTo(chatId); }
   }
   if (chat.auto === PIANO && chat.workspace) text += PIANO_NOTA(); text += inCorso(chatId);
-  const u = await composeUser(engine, text || pm("Descrivi il contenuto."), fresh, all, past, { chat, notes });
+  const u = await composeUser(engine, text || pm("Descrivi il contenuto."), fresh, all, prima, { chat, notes, spazio });
   userId = store.insieme(() => {
     if (from) store.dropFrom(chatId, from); const n = store.add({ chat: chatId, role: "user", content: input.text, sent: u.sent, meta: JSON.stringify({ docs: u.docs.length ? u.docs : undefined, images: images.length ? images : undefined, recalled: u.recalled.length ? u.recalled : undefined }) });
     if (from) { store.moveSnaps(chatId, from, n); if (from === primo) titolo(); } return n;
   });
-  emit({ t: "utente", id: userId, docs: u.docs, recalled: u.recalled.length }); segna(); for (const n of u.strani) avvisa(SOSPETTO(n));
+  emit({ t: "utente", id: userId, docs: u.docs, recalled: u.recalled.length }); segna(); for (const n of u.strani) avvisa(SOSPETTO(n)); for (const x of avvisoBrani(u.docs, fresh, engine.ctx, loadSettings().ctx > 0)) avvisa(x);
 
   const tools = toolsOf(chat), seen = new Map<string, { n: number; hash: string; row: number }>(); let lastErr = "", mark: { name: string; row: number } | undefined, marking: Promise<boolean> | undefined, checks = 0, goOn = 0, again = 0, spinto = false, fence = "", uguali = 0, vuote = 0, stopAsked = false, obbliga = false, invitato = false;
   const totals = { prompt: 0, cached: 0, evaluated: 0, output: 0, ppSpeed: 0, tgSpeed: 0, firstTokenMs: 0, totalMs: 0, steps: 0 };
   const add = (s: any, first: boolean) => { totals.prompt = s.prompt; totals.cached += s.cached; totals.evaluated += s.evaluated; totals.output += s.output; totals.ppSpeed = s.ppSpeed; totals.tgSpeed = s.tgSpeed; totals.totalMs += s.totalMs; totals.steps++; if (s.blind) (totals as any).blind = true; if (first) totals.firstTokenMs = s.firstTokenMs; };
   const auto = (sent: string, meta: any) => store.add({ chat: chatId, role: "user", content: "", sent, meta: JSON.stringify({ auto: true, ...meta }) });
-  const s0 = fatti(), { exec, pagina, sospetto, snap } = officina({ chat: chatId, turno: userId, chi: "chat", nome: pm("la chat"), approve, signal, avvisa: avvisa, fatti: s0 });
+  const s0 = fatti(), { exec, pagina, sospetto, snap } = officina({ chat: chatId, turno: userId, chi: "chat", nome: pm("la chat"), approve, signal, avvisa: avvisa, fatti: s0, dico: x => emit({ t: "stato", x }) });
   const fileList = () => fileCambiati(store.snaps(chatId, userId).filter(x => x.turn === userId)); // solo le proprie: intanto possono lavorare agenti avviati dopo
   /** La verifica può riscrivere i file appena modificati (prettier, eslint --fix). Va annotato, altrimenti la differenza sembra dell'utente e "Annulla" si rifiuta. */
   const tenendoConto = async <T>(fa: () => Promise<T>): Promise<T> => {
@@ -110,8 +125,8 @@ async function giro(chatId: string, input: Input, emit: Emit, approve: Approve, 
 
   for (let step = 0; ; step++) {
     if (marking) { if (!await marking) mark = undefined; marking = undefined; }
-    const room = await makeRoom(engine, chat, { signal, mark, onStart: () => emit({ t: "stato", x: tr("Libero spazio nel contesto") }), onStep: (k, n) => emit({ t: "stato", x: n > 1 ? tr`Riassumo la conversazione, parte ${k} di ${n}` : tr("Riassumo la conversazione") }) });
-    if (room.did) { emit({ t: "spazio", ...room }); chat = store.chat(chatId)!; seen.clear(); if (room.did === "riassunto") mark = undefined; }
+    const room = await libera({ mark });
+    if (room.did) { seen.clear(); if (room.did === "riassunto") mark = undefined; }
     let rows = store.rows(chatId, chat.keepFrom); const use = await measure(engine, chat, rows);
     emit({ t: "contesto", ...use });
     // Alla prima mossa: se descrive file del progetto che non ha aperto, se li sta immaginando. Una riga prima di aprirli invece va bene.
@@ -247,7 +262,7 @@ async function explore(chat: Chat, question: string, callId: string, emit: Emit,
         emit({ t: "esplora", id: callId, name: c.name, args: c.args }); let out = "", error = false; const key = c.name + JSON.stringify(c.args), n = (seen.get(key) || 0) + 1; seen.set(key, n);
         try {
           signal.throwIfAborted(); if (c.name === "search") looking += " " + String(c.args.regex || "").replace(/\\[a-z]/g, " "); if (!READ_ONLY.has(c.name)) throw new Error(pm("durante un'esplorazione si può solo leggere")); permesso(c, tools, []); if (c.bad) throw new Error(pm("parametri non validi")); if (n > 1) throw new Error(pm("già letto qui sopra")); if (c.name === "web_read") await pagina(c, store.chat(chat.id)!);
-          const left = Math.max(1500, Math.floor((limit - used) * 2.6 / calls.length)); out = await runTool(c.name, c.args, { workspace: chat.workspace, signal, numbered: true, maxChars: Math.min(toolChars(), left), focus: looking, recall: (id, q) => recall(chat, id, q, 6000) }); if (c.args.url || c.name === "read") visited.add(c.args.url || c.args.path);
+          const left = Math.max(1500, Math.floor((limit - used) * 2.6 / calls.length)); out = await runTool(c.name, c.args, { workspace: chat.workspace, signal, numbered: true, maxChars: Math.min(toolChars(), left), focus: looking, recall: (id, q) => recall(chat, id, q, 6000), dico: x => emit({ t: "stato", x }) }); if (c.args.url || c.name === "read") visited.add(c.args.url || c.args.path);
         } catch (e) { signal.throwIfAborted(); error = true; out = pm`Errore: ${(e as Error).message}`; }
         keep({ content: out, callId: c.id, name: c.name, meta: JSON.stringify({ args: c.args, error: error || undefined }) }); used += Math.ceil(out.length / 3); msgs.push({ role: "tool", tool_call_id: c.id, name: c.name, content: out });
       }
@@ -264,11 +279,15 @@ async function riordina(chatId: string, signal: AbortSignal): Promise<void> {
   const chat = store.chat(chatId); if (!chat || engine.state !== "pronto" || !engine.b?.caps.slots) return;
   const rows = store.rows(chatId, chat.keepFrom); if (!rows.length || rows.some(r => metaOf(r).images?.length)) return;
   const u = await measure(engine, chat, rows); let did = "";
-  if (u.total > u.limit * 0.6) {
+  if (await affollata(engine, rows, u, .6)) {
     const saved = await engine.mark("quiete");
     try { did = (await makeRoom(engine, chat, { signal, at: 0.6 })).did; } catch (e) { if (saved && signal.aborted) await engine.back("quiete"); throw e; } finally { engine.dropMark("quiete"); }
   }
-  signal.throwIfAborted(); const now = store.chat(chatId)!; await engine.warm(toMessages(now, store.rows(chatId, now.keepFrom)), toolsOf(now), now.effort, signal); void did;
+  signal.throwIfAborted(); const now = store.chat(chatId)!, restano = store.rows(chatId, now.keepFrom);
+  // Un documento intero appena uscito dalla finestra rientrerà con la prossima domanda che lo riguarda: si rilegge adesso, mentre nessuno aspetta.
+  const usciti = did ? store.docs(chatId).filter(d => [rows, restano].map(l => l.some(r => { const m = metaOf(r); return !m.elided && m.docs?.some(x => x.id === d.id && x.mode === "intero"); })).join() === "true,false") : [];
+  const testa = usciti.length ? (await composeUser(engine, "", [], usciti, restano, { spazio: await spazioDoc(engine, now, restano, ""), attesa: true })).whole : "";
+  await engine.warm(toMessages(now, restano), toolsOf(now), now.effort, signal, testa ? testa + "\n\n" : "");
 }
 /** Quanti posti serviranno agli agenti di questa chat: così il motore si carica una volta sola. */
 const perAgenti = (c: { team?: number | boolean } | undefined) => c?.team ? richiesti() : 0;
@@ -279,11 +298,11 @@ async function prepara(chatId: string | undefined, draft: Draft, docs: string[],
   const chat = chatId ? store.chat(chatId) : undefined, model = await modelFor(chat?.model || draft.model || loadSettings().model), rows = chat ? store.rows(chat.id, chat.keepFrom) : [];
   if (rows.some(r => metaOf(r).images?.length)) return;
   // Il caricamento non si interrompe: se nel frattempo arriva il messaggio, lo aspetta invece di ripartire da zero.
-  if (engine.agentiAlLavoro && !engine.pronto(model, loadSettings().ctx, false, perAgenti(chat || draft))) return; // non si aspettano gli agenti solo per portarsi avanti
-  await engine.ensure(model, loadSettings().ctx, false, undefined, perAgenti(chat || draft)); signal.throwIfAborted(); if (!engine.b?.warm) return;
+  const allegati = chat ? store.docs(chat.id).filter(d => docs.includes(d.id) && d.kind !== "img") : [], squadra = perAgenti(chat || draft);
+  if (engine.agentiAlLavoro && !engine.pronto(model, loadSettings().ctx, false, squadra)) return; // non si aspettano gli agenti solo per portarsi avanti
+  if (chat) await preparaMotore(model, chat.system ? chat : { ...chat, system: systemPrompt(chat) }, rows, allegati, "", false, squadra); else await engine.ensure(model, loadSettings().ctx, false, undefined, squadra, 0); signal.throwIfAborted(); if (!engine.b?.warm) return;
   await engine.switchTo(chat?.id || "bozza"); const conf: Kit = chat || { workspace: draft.workspace || "", web: draft.web ? 1 : 0, agent: draft.agent || "", mcp: draft.mcp || "[]", team: draft.team ? 1 : 0 }, system = chat?.system || systemPrompt(conf);
-  const fresh: Doc[] = []; if (chat) for (const d of store.docs(chat.id)) if (docs.includes(d.id) && d.kind !== "img") { if (!d.tokens) { d.tokens = await engine.count(d.text); store.setDocTokens(d.id, d.tokens); } fresh.push(d); }
-  const head = fresh.length ? (await composeUser(engine, "", fresh, [], rows)).whole : "";
+  const fresh = await conta(allegati), head = chat && fresh.length ? (await composeUser(engine, "", fresh, [], rows, { spazio: await spazioDoc(engine, { ...chat, system }, rows, "") })).whole : "";
   await engine.warm(toMessages({ ...(chat || {} as Chat), system, summary: chat?.summary || "" }, rows), toolsOf(conf), chat?.effort || draft.effort || loadSettings().effort, signal, head ? head + "\n\n" : "");
 }
 

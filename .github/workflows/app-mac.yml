@@ -24,7 +24,7 @@ jobs:
         if: inputs.motore != ''
         env: { DA: "${{ inputs.motore }}", GH_TOKEN: "${{ github.token }}" }
         run: |
-          gh release download "$DA" -R "$GITHUB_REPOSITORY" -p '*-mac.dmg' -D "$RUNNER_TEMP/prima"; cd "$RUNNER_TEMP/prima"; shasum -a 256 *.dmg
+          gh release download "$DA" -R realilorenzo3-stack/vertex-local -p '*-mac.dmg' -D "$RUNNER_TEMP/prima"; cd "$RUNNER_TEMP/prima"; shasum -a 256 *.dmg
           hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/immagine" *.dmg; D="$HOME/Library/Application Support/Vertex/engine"; mkdir -p "$D"
           cp -R "$RUNNER_TEMP/immagine/Vertex.app/Contents/Resources/vertex/motore/pronto/"vertex-* "$D/"; hdiutil detach -quiet "$RUNNER_TEMP/immagine"; "$D/"vertex-*/llama-server --version
       - name: Motore da compilare

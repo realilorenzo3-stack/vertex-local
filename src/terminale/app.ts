@@ -103,6 +103,9 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
   }
   /** Suggerimenti mentre si scrive: comandi con /, file con @. Il nome scritto per intero viene prima: /new comincia come un comando dell'utente che si chiama /news. */
   const scritto = (v: D.Voce) => v.dati ? v.id : nomeDi(v.id), punti = (v: D.Voce, q: string) => scritto(v) === q ? 2 : scritto(v).startsWith(q) ? 1 : 0, diVertex = (): D.Voce[] => COMANDI.map(([id, , nota, arg]) => ({ id, nome: "/" + nomeDi(id) + (arg ? " " + tr(arg) : ""), nota: tr(nota) }));
+  /** In una chat senza documenti: se la domanda parla di uno già letto in un'altra, si dice come riaprirlo. Una volta sola per documento, e niente entra nel contesto finché non lo si nomina. */
+  let pensato: NodeJS.Timeout | undefined; const proposti = new Set<string>();
+  function proponi() { clearTimeout(pensato); const t = ed.intero.trim(); if (t.length < 8 || t.startsWith("/") || allegati.length || uso?.docs || nominati(t).length) return; pensato = setTimeout(async () => { const d = await api("GET", `docs?chat=${chat?.id || ""}&text=${encodeURIComponent(t.slice(0, 1500))}`).catch(() => ({})); if (!d.id || proposti.has(d.id) || ed.intero.trim() !== t) return; proposti.add(d.id); dimmi(tr`Ne parla ${pulisci(d.name)}, già letto in un'altra chat. Per riaprirlo scrivi ${conChiocciola(d.name)}`, 9000); }, 500); pensato.unref?.(); }
   let giro = 0; async function suggerisci() {
     const prima = ed.testo.slice(0, ed.pos), c = /^\/([\w-]*)$/.exec(ed.testo), file = staNominando(prima), n = ++giro;
     if (c && nascosto !== ed.testo) {
@@ -113,13 +116,14 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
     } else if (file && nascosto !== prima) {
       // A inizio riga la chiocciola chiama un agente; altrove, e se si continua a scrivere, un file della cartella.
       const chi: D.Voce[] = /(^|\n)\s*(?:[-*]\s+)?$/.test(prima.slice(0, file.da)) && !file.q.includes("/") ? agenti.filter(a => `${nomeAgente(a)} ${a.nome}`.toLowerCase().includes(file.q.toLowerCase())).slice(0, 6).map(a => ({ id: nomeAgente(a), nome: "@" + nomeAgente(a), nota: pulisci(a.descrizione), destra: tr("agente"), dati: a })) : [];
-      const l = conf.workspace ? await api("GET", `files?ws=${encodeURIComponent(conf.workspace)}&q=${encodeURIComponent(file.q)}`).catch(() => []) : []; if (n !== giro) return; const voci = [...chi, ...l.map((x: string) => ({ id: x, nome: x }))]; inline = voci.length ? { tipo: "@", voci, i: 0, da: file.da } : undefined;
+      const [l, vecchi] = await Promise.all([conf.workspace ? api("GET", `files?ws=${encodeURIComponent(conf.workspace)}&q=${encodeURIComponent(file.q)}`).catch(() => []) : [], api("GET", `docs?q=${encodeURIComponent(file.q)}`).catch(() => [])]); if (n !== giro) return;
+      const voci = [...chi, ...l.map((x: string) => ({ id: x, nome: x })), ...vecchi.slice(0, 5).map((d: any) => ({ id: d.name, nome: pulisci(d.name), nota: tr`letto nella chat “${pulisci(d.titolo)}”`, destra: quando(d.quando) }))]; inline = voci.length ? { tipo: "@", voci, i: 0, da: file.da } : undefined;
     }
     else inline = undefined; disegna();
   }
   function completa(invia: boolean) {
     const x = inline!, v = x.voci[x.i]; inline = undefined; if (!v) return;
-    if (x.tipo === "@") { const resto = ed.testo.slice(ed.pos); const nome = v.dati ? "@" + v.id : conChiocciola(v.id); ed.imposta(ed.testo.slice(0, x.da) + nome + " " + resto.replace(/^"?\s/, "")); ed.pos = x.da + nome.length + 1; } else { const arg = v.dati ? /\$(ARGOMENTI|ARGUMENTS)/.test(v.dati.testo) : COMANDI.find(c => c[0] === v.id)?.[3]; if (invia && !(arg && !v.dati && !/^(cartella|verifica|esporta|finestra)$/.test(v.id)) && !v.dati) { ed.svuota(); return void comando("/" + v.id); } ed.imposta("/" + scritto(v) + " "); } disegna();
+    if (x.tipo === "@") { const resto = ed.testo.slice(ed.pos); const nome = v.dati ? "@" + v.id : conChiocciola(v.id); ed.imposta(ed.testo.slice(0, x.da) + nome + " " + resto.replace(/^"?\s/, "")); ed.pos = x.da + nome.length + 1; } else { const arg = v.dati ? /\$(ARGOMENTI|ARGUMENTS)/.test(v.dati.testo) : COMANDI.find(c => c[0] === v.id)?.[3]; if (invia && !(arg && !v.dati && !/^(cartella|verifica|esporta|finestra|allega)$/.test(v.id)) && !v.dati) { ed.svuota(); return void comando("/" + v.id); } ed.imposta("/" + scritto(v) + " "); } disegna();
   }
 
   // ---- tasti ----
@@ -135,7 +139,7 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
     if (k.nome === "esc") { if (occupato) return ferma(); if (!ed.vuoto) { ed.svuota(); disegna(); } return; }
     if (k.nome === "invio" && !k.ctrl && !k.alt && !k.shift) { if (ed.testo.endsWith("\\") && ed.pos === ed.testo.length) { ed.testo = ed.testo.slice(0, -1); ed.pos--; ed.scrivi("\n"); return disegna(); } return void invia(); }
     if (k.nome === "?" && ed.vuoto) return aiuto(); if (k.nome === "incolla" && k.testo) { const p = percorso(k.testo); if (p) return void allega(p); }
-    if (k.nome === "su" && ed.vuoto && coda.length) { ed.imposta(coda.pop()!); return disegna(); } const era = ed.testo; if (ed.tasto(k, W() - 6)) { if (ed.testo !== era || inline) void suggerisci(); if (!era && ed.testo) scalda(); disegna(); }
+    if (k.nome === "su" && ed.vuoto && coda.length) { ed.imposta(coda.pop()!); return disegna(); } const era = ed.testo; if (ed.tasto(k, W() - 6)) { if (ed.testo !== era || inline) { void suggerisci(); proponi(); } if (!era && ed.testo) scalda(); disegna(); }
   }
   /** Un file trascinato nella finestra arriva come percorso incollato. */
   const percorso = (x: string) => { let p = x.trim(); if (p.includes("\n") || p.length > 500) return ""; p = p.replace(/^(["'])(.*)\1$/, "$2"); if (process.platform !== "win32") p = p.replace(/\\(.)/g, "$1"); if (/^file:\/\//.test(p)) try { p = decodeURIComponent(new URL(p).pathname); } catch {} try { return path.isAbsolute(p) && fs.statSync(p).isFile() ? p : ""; } catch { return ""; } };
@@ -162,7 +166,19 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
   async function stima() { const c = await api("POST", "cost", conf).catch(() => null); if (!c || (chat && uso?.history)) return; const ctx = st.engine?.ctx || st.models?.find((m: any) => m.id === conf.model)?.ctx || 0; if (ctx) { uso = { ctx, limit: ctx - Math.min(4096, Math.floor(ctx / 4)), system: c.system, tools: c.tools + c.mcp, summary: 0, docs: 0, history: 0, total: c.system + c.tools + c.mcp }; disegna(); } }
   function scalda(ms = 0) { clearTimeout(caldo); caldo = setTimeout(() => { if (occupato || !st.models?.length) return; const { mcp, ...d } = conf; api("POST", "warm", chat ? { chat: chat.id, docs: allegati.filter(a => a.id).map(a => a.id) } : { draft: { ...d, mcp: JSON.stringify([...mcp].sort()) } }).catch(() => {}); }, ms); caldo.unref?.(); }
   const assicura = async () => { if (!chat) { chat = await api("POST", "chats", conf); conf = daChat(chat); } return chat.id as string; };
-  async function allega(p: string) { const nome = path.basename(p); dimmi(tr`Leggo ${nome}`, 60000); try { const id = await assicura(), r = await api("POST", `chats/${id}/files?name=${encodeURIComponent(nome)}`, fs.readFileSync(p)); allegati.push(r.image ? { nome, immagine: r.image, nota: tr("immagine") } : { nome, id: r.id, nota: r.pages ? tr`${r.pages} pagine` : tr`${num(r.chars)} caratteri` }); avviso = ""; scalda(); } catch (e) { avviso = ""; errore(e); } disegna(); }
+  /** Un allegato lento, come la prima scansione su un Mac: mentre si aspetta si dice che cosa sta succedendo. */
+  async function raccontando<T>(id: string, nome: string, f: () => Promise<T>): Promise<T> {
+    dimmi(tr`Leggo ${nome}`, 600000); let aspetta = true; const t = setInterval(() => api("GET", `chats/${id}/reading`).then(r => { const x = Object.values(r)[0] as string; if (aspetta && x) dimmi(x, 600000); }).catch(() => {}), 1200);
+    try { return await f(); } finally { aspetta = false; clearInterval(t); avviso = ""; }
+  }
+  async function allega(p: string) { const nome = path.basename(p); try { const id = await assicura(), r = await raccontando(id, nome, () => api("POST", `chats/${id}/files?name=${encodeURIComponent(nome)}`, fs.readFileSync(p))); allegati.push(...(r.immagini ? r.immagini.map((i: any) => ({ nome: i.name, immagine: i.image, nota: tr("immagine") })) : [r.image ? { nome, immagine: r.image, nota: tr("immagine") } : { nome, id: r.id, nota: r.scansioni ? tr`${r.pages} pagine, scansione` : r.pages ? tr`${r.pages} pagine` : tr`${num(r.chars)} caratteri` }])); avviso = ""; if (r.avviso) nota(r.avviso, "ambra"); scalda(); } catch (e) { avviso = ""; errore(e); } disegna(); }
+
+  const attacca = (r: any) => { if (!allegati.some(a => a.id === r.id)) allegati.push({ nome: r.name, id: r.id, nota: r.scansioni ? tr`${r.pages} pagine, scansione` : r.pages ? tr`${r.pages} pagine` : tr`${num(r.chars)} caratteri` }); scalda(); disegna(); };
+  /** /allega senza un percorso: i documenti già letti nelle altre chat. */
+  async function gia() {
+    const l = await api("GET", `docs?chat=${chat?.id || ""}`); if (!l.length) throw new Error(tr("Scrivi il percorso: /allega FILE. Oppure trascina il file in questa finestra."));
+    apri({ titolo: tr("Documenti già letti. Per un file nuovo: /allega FILE, oppure trascinalo qui"), voci: l.map((d: any) => ({ id: d.id, nome: pulisci(d.name), nota: tr`letto nella chat “${pulisci(d.titolo)}”`, destra: quando(d.quando) })), scegli: async v => attacca(await api("POST", `chats/${await assicura()}/docs`, { doc: v.id })) });
+  }
 
   // ---- invio e risposta ----
   async function invia() {
@@ -193,10 +209,10 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
     r.push(""); if (a.files?.length) r.push(...piedeFile(a.files), ""); for (const y of x.meta.avvisi || []) r.push(...avvolgi(t("ambra", y), w - 2).map(z => D.RIENTRO + z)); return r;
   }
   async function manda(testo: string, visto = testo) {
-    const a = allegati; allegati = []; occupato = true; fermo = false; da = Date.now(); attivita = tr("Preparo"); anima(); const docs = a.filter(x => x.id).map(x => x.id!), note = a.map(x => x.nome + (x.nota ? ` (${x.nota})` : ""));
+    const a = allegati; allegati = []; occupato = true; fermo = false; da = Date.now(); attivita = tr("Preparo"); anima(); const docs = a.filter(x => x.id).map(x => x.id!), foto = a.filter(x => x.immagine).map(x => x.immagine!), note = a.map(x => x.nome + (x.nota ? ` (${x.nota})` : ""));
     try {
-      const id = await assicura(); if (conf.workspace) for (const f of nominati(testo)) try { const r = await api("POST", `chats/${id}/mention`, { path: f }); if (!docs.includes(r.id)) docs.push(r.id); } catch {}
-      metti(...D.utente(pulisci(visto), W(), note)); await ascolta("POST", `chats/${id}/send`, { text: testo, docs, images: a.filter(x => x.immagine).map(x => x.immagine) });
+      const id = await assicura(); for (const f of nominati(testo)) try { const r = await raccontando(id, f, () => api("POST", `chats/${id}/mention`, { path: f })); if (r.immagini) foto.push(...r.immagini.map((i: any) => i.image)); else if (!docs.includes(r.id)) docs.push(r.id); if (r.avviso) nota(r.avviso, "ambra"); } catch {}
+      metti(...D.utente(pulisci(visto), W(), note)); await ascolta("POST", `chats/${id}/send`, { text: testo, docs, images: foto });
     } catch (e) { errore(e); allegati = a; } finally { await finita(); }
   }
   async function ascolta(m: string, p: string, body?: any) { ultimiEsiti = []; ultimoRagionamento = ""; await segui(m, p, body, e => evento(pulito(e))); }
@@ -264,7 +280,7 @@ export async function avvia(o: { cartella?: string; continua?: boolean; modello?
         if (v) { const s = valore("finestra", v.toLowerCase()).replace(/[.,\s]/g, ""), n = /^\d+k$/.test(s) ? parseInt(s) * 1024 : Number(s); if (!Number.isInteger(n) || n && (n < 2048 || n > 524288)) throw new Error(tr("Scrivi quanti token, da 2048 a 524288, oppure: /finestra automatica")); return mettiFinestra(n); }
         st = await api("GET", "state"); return apri({ titolo: tr("Finestra di contesto"), i: Math.max(0, FINESTRE.findIndex((x: any) => x[0] === st.settings.ctx)), voci: FINESTRE.map(([x, n]: any) => ({ id: String(x), nome: x ? num(x) : tr("Automatica"), nota: n && tr(n) })), scegli: x => mettiFinestra(Number(x.id)), aiuto: tr("Vale per tutte le chat") });
       }
-      case "copia": if (!ultima.trim()) return nota(tr("Non c'è ancora una risposta da copiare.")); await sistema.appunti(ultima.trim()); return dimmi(tr("Risposta copiata")); case "allega": { const p = path.resolve(v.replace(/^~(?=$|[\\/])/, os.homedir())); if (!v) throw new Error(tr("Scrivi il percorso: /allega FILE. Oppure trascina il file in questa finestra.")); if (!fs.existsSync(p)) throw new Error(tr`Non trovo ${p}`); return allega(p); }
+      case "copia": if (!ultima.trim()) return nota(tr("Non c'è ancora una risposta da copiare.")); await sistema.appunti(ultima.trim()); return dimmi(tr("Risposta copiata")); case "allega": { if (!v) return gia(); const p = path.resolve(v.replace(/^~(?=$|[\\/])/, os.homedir())); if (!fs.existsSync(p)) throw new Error(tr`Non trovo ${p}`); return allega(p); }
       case "duplica": if (!chat) return nota(tr("Non c'è ancora nulla da duplicare.")); chat = await api("POST", `chats/${chat.id}/fork`, {}); conf = daChat(chat); titolo(`${chat.title} · ${NOME}`); return nota(tr("Da qui in poi scrivi in una copia. L'originale è rimasta com'era: /chat per tornarci."));
       case "titolo": if (!chat || !v) return nota(chat ? tr("Scrivi il nome: /titolo NOME") : tr("La chat prende un nome dal primo messaggio.")); chat = await api("PATCH", "chats/" + chat.id, { title: v }); titolo(`${chat.title} · ${NOME}`); return dimmi(tr("Titolo cambiato"));
       case "esporta": { if (!chat) return nota(tr("Non c'è ancora nulla da esportare.")); const e = await api("GET", `chats/${chat.id}/export`); let p = path.resolve(v || e.name); if (v && fs.existsSync(p) && fs.statSync(p).isDirectory()) p = path.join(p, e.name); if (fs.existsSync(p) && !await chiedi(tr`${path.basename(p)} esiste già. Sostituirlo?`, [{ id: "si", nome: tr("Sì") }, { id: "", nome: tr("No") }])) return; fs.writeFileSync(p, e.text); return nota(tr`Salvata in ${p}`); }

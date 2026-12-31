@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Sistema } from "./tipi.ts";
 import { tr } from "../lingua.ts";
+import { inParallelo, LATO, LATO_FOTO, OCR_MAC, paginaFinta, RIGA, type Richiesta } from "./ocr.ts";
 
 const MB = 2 ** 20, TOTALE = os.totalmem() / MB;
 /** Quanta memoria Apple concede alla scheda: due terzi, tre quarti sui Mac grandi. */
@@ -24,6 +25,18 @@ export const tipicaMac = (totale: number) => Math.floor(Math.min(tettoMac(totale
 export const PANNELLO = `function run([titolo, cartella]) { ObjC.import("AppKit"); const app = $.NSApplication.sharedApplication, p = $.NSOpenPanel.openPanel; app.setActivationPolicy(1);
 p.message = titolo; p.canChooseDirectories = !!cartella; p.canChooseFiles = !cartella; p.canCreateDirectories = !!cartella; p.allowsMultipleSelection = !cartella; p.level = 8; p.collectionBehavior = 1 | 256; app.activateIgnoringOtherApps(true); return p.runModal == 1 ? p.URLs.js.map(x => x.path.js).join("\\n") : ""; }`;
 const scegli = (titolo: string, cartella: boolean, signal?: AbortSignal) => new Promise<string>((ok, no) => execFile("osascript", ["-l", "JavaScript", "-e", PANNELLO, titolo, cartella ? "1" : ""], { encoding: "utf8", signal }, (e, o) => e ? no(e) : ok(o.replace(/\n$/, ""))));
+/** Legge le pagine di un PDF. calmo: con poca precedenza, per un lavoro che nessuno sta aspettando. */
+const pagine = (r: Richiesta, calmo = false) => inParallelo(r, p => { const a = ["osascript", "-l", "JavaScript", "-e", OCR_MAC, r.file, p.join(","), String(r.cartella ? LATO_FOTO : LATO), r.cartella || ""]; return calmo ? ["nice", ["-n", "10", ...a], {}] : [a[0], a.slice(1), {}]; });
+/** La prima volta che osascript riconosce un testo, macOS prepara il riconoscimento per il chip del Mac e lo conserva qui: 44 secondi su un M2 con 8 GB, poi mezzo secondo a scansione. Dopo un aggiornamento di macOS può rifarlo. */
+const TENUTO = path.join(os.homedir(), "Library", "Caches", "com.apple.osascript"); let preparo: Promise<void> | undefined;
+/** Fa preparare il riconoscimento in anticipo, leggendo una pagina finta. Se non riesce non succede niente: lo farà la prima scansione vera. */
+async function prepara(nota: string): Promise<void> {
+  const ora = os.release(); let dir = ""; try {
+    if (fs.existsSync(TENUTO) && fs.existsSync(nota) && fs.readFileSync(nota, "utf8") === ora) return;
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "vertex-")); const file = path.join(dir, "prova.pdf"); fs.writeFileSync(file, paginaFinta());
+    if ((await pagine({ file, pagine: [1] }, true)).some(f => f.pezzi.some(p => p.t.includes(RIGA.split(" ")[0])))) fs.writeFileSync(nota, ora);
+  } catch {} finally { if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+}
 const leggi = (exe: string, a: string[]) => new Promise<string>(ok => execFile(exe, a, { timeout: 6000, encoding: "utf8" }, (e, o) => ok(e ? "" : o)));
 
 export const macos: Sistema = {
@@ -43,6 +56,10 @@ export const macos: Sistema = {
   cartella: segno => scegli(tr("Cartella di lavoro per Vertex"), true, segno),
   // Senza filtro sul tipo: macOS non conosce i GGUF, e con un filtro sbagliato non si potrebbe scegliere niente. Se il file non va bene lo dice Vertex.
   modello: segno => scegli(tr("Scegli il file del modello (.gguf). Se è diviso in parti, ne basta una"), false, segno).then(x => x.split("\n").filter(Boolean)),
+  // Una scansione arrivata durante la preparazione la aspetta: farne partire un'altra le rallenterebbe tutte e due.
+  pagine: async r => { await preparo; return pagine(r); },
+  preparaScansioni: nota => preparo ??= prepara(nota),
+  attesaScansione: () => tr("macOS sta preparando la lettura delle scansioni. Succede solo la prima volta, e può volerci un minuto."),
   appunti: testo => new Promise((ok, no) => { const p = execFile("pbcopy", [], { env: { ...process.env, LC_CTYPE: "UTF-8" } }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
   apri: url => { spawn("open", [url], { stdio: "ignore", detached: true }).unref(); },
   estrai: (file, dove) => spawnSync("tar", ["-xf", file, "-C", dove]).status === 0,

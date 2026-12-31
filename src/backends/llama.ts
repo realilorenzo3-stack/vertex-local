@@ -1,10 +1,10 @@
-// Motori interni. Quello di Vertex (llama.cpp con la nostra gestione degli esperti, sorgenti in motore/) serve i modelli
-// per cui è stato misurato. Per tutti gli altri, e come riserva, c'è llama.cpp ufficiale. Non serve nessun altro programma.
+// Motori interni. Quello di Vertex (llama.cpp con la nostra gestione della memoria, sorgenti in motore/) serve tutti i modelli: per quelli misurati valgono
+// i numeri scritti qui, per gli altri li calcola prima di partire (calcola.ts). llama.cpp ufficiale è solo la riserva, se il nostro non parte. Non serve nessun altro programma.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DIRS, loadSettings, registra, RITMO, type Effort } from "../config.ts";
+import { DIRS, gradino, GRANDE, loadSettings, registra, RITMO, utile, type Effort } from "../config.ts";
 import { decFisso, locale, tr } from "../lingua.ts";
 import { GUASTO, jobs, mancanti } from "../downloads.ts";
 import { sistema } from "../sistema/index.ts";
@@ -15,8 +15,10 @@ import { freePort, launch } from "./process.ts";
 import { cacheUnica, ctxUnica, puntiUnica, UNICA } from "./unica.ts";
 import { FINESTRE, opzioni, pianifica, stimaDi, stimatore, TROPPO, type Piano } from "./piano.ts";
 import { dimenticaCadute, fermato, segnaCaduta } from "./cadute.ts";
+import { chiedi, occhi, serve as quanti, stimato, type Blocco } from "./calcola.ts";
 
-export interface Exe { exe: string; label: string; own?: boolean }
+/** own: il motore nostro con le nostre opzioni. semplice: il nostro, ma lascia scegliere a lui, come farebbe l'ufficiale. */
+export interface Exe { exe: string; label: string; own?: boolean; semplice?: true }
 /** Dove stanno i motori: fra i dati, oppure già pronti accanto al programma (l'app per Mac li porta con sé). Su Windows quello del pacchetto non basta a sé stesso: gli mancano le librerie NVIDIA, e lo sistema completaMotore. */
 const PLACES = [DIRS.engine, ...(sistema.librerie.length ? [] : [path.join(import.meta.dirname, "../../motore/pronto")])];
 /** Il più recente dei motori installati, di uno dei due tipi. "label" si confronta e si salva: per mostrarlo c'è nomeMotore(). */
@@ -30,10 +32,12 @@ const ours = () => newest(/^vertex-\d+$/, x => ({ label: "motore " + x.replace("
 export const findLlama = (): Exe | undefined => ours() || official();
 /** Il motore installato sa andare più piano per scaldare meno? Dal 4 in poi, sui Mac. */
 export const conRitmo = () => { const a = ours(); return !!(sistema.unificata && a && stimatore(a.exe)); };
-/** Motori da provare per un modello, in ordine: il nostro dove è stato misurato (con la memoria unica anche dove sa stimare la memoria che serve), poi quello ufficiale.
+/** Motori da provare per un modello, in ordine: il nostro con i numeri misurati o calcolati, per i modelli mai misurati anche il nostro che sceglie da sé, poi quello ufficiale.
+ *  Senza una scheda adatta resta l'ufficiale. Sui Mac i modelli densi vanno con il nostro senza opzioni particolari: la gestione degli esperti lì non serve.
  *  I pesi ternari (Bonsai) l'ufficiale non li calcola sulla scheda NVIDIA: come riserva darebbe meno di una parola al secondo, meglio un errore chiaro. */
 export function enginesFor(m: Pick<Open["model"], "arch" | "moe" | "bozza" | "sizeGB" | "ternario">, vram?: number, a: Exe | undefined | null = ours(), b: Exe | undefined | null = official(), unica = sistema.unificata): Exe[] {
-  const fit = !!(a && vram && (unica ? m.moe && (UNICA[m.arch || ""] || stimatore(a.exe)) : m.moe ? OWN[tipo(m)] : interi(m) || gira(m, vram))); return [...(fit ? [a!] : []), ...(fit && m.ternario ? [] : b ? [b] : a ? [{ ...a, own: false }] : [])];
+  const pronto = !!(a && vram), fit = pronto && (!unica || !!m.moe && !!(UNICA[m.arch || ""] || stimatore(a!.exe))), noto = fit && (unica || (m.moe ? !!OWN[tipo(m)] : !!interi(m))), semplice = a && { ...a, own: false, semplice: true as const };
+  return [...(fit ? [a!] : []), ...(pronto && !noto ? [semplice!] : []), ...(fit && m.ternario ? [] : b ? [b] : semplice && !(pronto && !noto) ? [semplice] : [])];
 }
 
 const MARGIN = 450;
@@ -75,10 +79,36 @@ export function intero(m: Pick<Open["model"], "arch" | "ternario">, ctx: number,
  *  ne propone centinaia, ad albero, e quello grande le controlla tutte insieme. Il testo è quello che scriverebbe il grande da solo.
  *  Misurati: MB di VRAM per i calcoli, nodi dell'albero. */
 const DENSI: Record<string, { mb: number; nodi: number }> = { llama: { mb: 780, nodi: 383 }, ricursive: { mb: 980, nodi: 255 } };
-const gira = (m: Pick<Open["model"], "arch" | "moe" | "bozza" | "sizeGB">, vram: number) => !!(!m.moe && m.bozza && DENSI[m.arch || ""] && m.sizeGB * 1e9 / 2 ** 20 > vram);
+const GIRO = { mb: 980, nodi: 255 }, giro = (m: Pick<Open["model"], "arch">) => DENSI[m.arch || ""] || GIRO;
+/** Un'architettura mai misurata gira solo se è più del doppio della scheda: sotto, conviene dare al processore la parte finale dei livelli (disponiDenso). */
+const gira = (m: Pick<Open["model"], "arch" | "moe" | "bozza" | "sizeGB" | "ternario">, vram: number) => !!(!m.moe && m.bozza && !interi(m) && m.sizeGB * 1e9 / 2 ** 20 > vram * (DENSI[m.arch || ""] ? 1 : 2));
 /** MB di pesi che restano fissi in VRAM: ciò che avanza dopo contesto, modello piccolo e calcoli. Il resto gira. */
 export function fissi(m: Open["model"], ctx: number, vram: number, w: Weights, bozza = w.bozza ?? fs.statSync(m.bozza!).size / 2 ** 20): number {
-  return Math.floor(vram - 450 - (w.kvPerToken * ctx / 2 ** 20 + w.kvFixed * .5) * .54 - (w.head || 0) - bozza - ctx * .02 - DENSI[m.arch!].mb);
+  return Math.floor(vram - 450 - (w.kvPerToken * ctx / 2 ** 20 + w.kvFixed * .5) * .54 - (w.head || 0) - bozza - ctx * .02 - giro(m).mb);
+}
+// Modelli che nessuno ha misurato. Le regole sono quelle ricavate dai modelli misurati, i numeri li dà il motore (calcola.ts): così un modello uscito domani parte già con le opzioni giuste.
+const CONTI = new Map<string, Blocco[]>();
+/** Gli esperti stanno in RAM, o una parte si rileggerà sempre dal disco? Windows ne lascia bloccare metà per la scheda, circa 3 GB stanno sulla scheda. */
+const suDisco = (w: Weights, ram = os.totalmem() / 2 ** 20) => w.experts > ram * .5 + 3000;
+const nuovo = (m: Pick<Open["model"], "arch" | "moe" | "sizeGB" | "ternario" | "bozza">, vram: number) => m.moe ? !OWN[tipo(m)] : !interi(m) && !gira(m, vram);
+const conti = (m: Open["model"], w: Weights) => CONTI.get(m.path) || stimato(m, w, suDisco(w));
+/** Con gli esperti sul disco conta il blocco di lettura, non la cache: le stesse opzioni di Nemotron e Flash-Next. */
+const DISCO = { VERTEX_BORROW: "0", VERTEX_SMALL: "8", GGML_OP_OFFLOAD_MIN_BATCH: "1" };
+/** Un modello a esperti mai misurato: blocco di lettura, esperti sulla scheda, e se le immagini le legge il processore. intero: ci sta tutto. */
+function disponi(m: Open["model"], ctx: number, vision: boolean, vram: number, w: Weights): { ub: number; ahead: number; cache: number; intero?: boolean; foto?: boolean } {
+  const disco = suDisco(w), minima = minCache(w, m), vista = vision ? occhi(m) : 0, l = (foto: number) => conti(m, w).map(b => ({ ub: b.ub, ahead: b.ahead, cache: Math.floor(vram - FREE - quanti(b, ctx, disco || ctx > 32768) - foto) }));
+  const tutto = l(vista).find(x => !x.ahead && x.ub <= 2048 && x.cache + 300 >= w.experts); if (tutto) return { ub: tutto.ub, ahead: 0, cache: 0, intero: true };
+  const x = !disco && l(vista).find(x => x.cache >= minima), y = l(vision ? 60 : 0), z = x || y.find(x => x.cache >= minima) || y.at(-1)!; return { ...z, cache: Math.min(z.cache, Math.floor(w.experts)), foto: vision && !x };
+}
+/** MB che le bozze nello stesso file occupano oltre ai loro pesi (90, misurati con Bonsai), meno quelli a cui si rinuncia per farle entrare: restano liberi 200 MB invece di 256, come con le impostazioni misurate. */
+const BOZZE = 90 - 56;
+/** Un modello denso mai misurato: tutto sulla scheda se ci sta, altrimenti la parte finale dei primi livelli al processore (Gemma 4 12B: 28 token/s, contro i 16 della scelta automatica di llama.cpp, che sposta livelli interi).
+ *  otto: contesto a 8 bit. foto: le immagini le legge il processore. bozze: il file ha lo strato che propone le parole dopo, e c'è posto: il blocco di lettura da usare. Con tutto sulla scheda Bonsai scrive a 75 token/s invece di 54, e il testo è lo stesso: per questo si accetta anche un blocco più piccolo, che legge un po' più piano. undefined se non basta neanche così. */
+export function disponiDenso(m: Open["model"], ctx: number, vision: boolean, vram: number, w: Weights): { cpu: number; otto: boolean; foto: boolean; bozze?: number } | undefined {
+  const l = conti(m, w), b = l[0], posto = vram - 256, vista = vision ? occhi(m) : 0;
+  for (const foto of vision ? [vista, 60] : [0]) for (const x of w.mtp ? [...l, undefined] : [undefined]) for (const otto of ctx > 32768 ? [true] : [false, true])
+    if (quanti(x || b, ctx, otto, false) + foto + (x ? w.mtp! + BOZZE : 0) <= posto) return { cpu: 0, otto, foto: vision && foto === 60, ...(x ? { bozze: x.ub } : {}) };
+  let mb = quanti(b, ctx, true, false) + (vision ? 60 : 0) + 40, cpu = 0; const ffn = m.ternario ? [] : w.ffn || []; while (mb > posto && cpu < ffn.length) mb -= ffn[cpu++] || 0; return mb <= posto ? { cpu, otto: true, foto: vision } : undefined;
 }
 const FREE = 600; // Windows ne tiene per sé circa 450: oltre, sposta pezzi del modello in RAM e la velocità crolla di dieci volte
 /** Finestra automatica: la più ampia che non toglie velocità. Oltre 32768 la memoria del contesto è a 8 bit, quindi 65536 costa quanto 32768. */
@@ -87,37 +117,54 @@ export function autoCtx(m: Pick<Open["model"], "moe" | "ctxTrain">, vram?: numbe
   return [65536, 49152, 32768, 24576, 16384].find(fit) || Math.min(top, m.moe ? 32768 : 16384);
 }
 /** Sotto questa cache la scrittura rallenta: meglio un blocco di lettura più piccolo (misurato con Qwen4 e Inkling). */
-const minCache = (w: Weights, arch = "") => OWN[arch]?.min ?? Math.max(1500, w.experts * .17);
+const minCache = (w: Weights, m: Pick<Open["model"], "arch" | "sizeGB">) => { const t = OWN[tipo(m)]; return t ? t.min ?? Math.max(1500, w.experts * .17) : Math.max((w.otto || 0) * 1.15, ...(suDisco(w) ? [700] : [1500, w.experts * .17])); };
 /** Oltre questa finestra, che non è mai automatica: il contesto è a 4 bit (perdita misurata, piccola), le foto le legge il processore per non togliere altro posto,
  *  e basta una cache di 500 MB: Qwen4 con 524.288 token scrive a 59 token/s invece di 73. Qui il blocco di lettura conta più della cache: con Inkling a 262.144
  *  uno da 2.048 legge a 1.290 token/s e scrive a 44, uno da 1.536 con più cache a 786 e 47. "minAmpia": la cache minima, se non sono 500. */
-const GRANDE = 131072, pocaCache = (m: Pick<Open["model"], "arch" | "sizeGB">, ctx: number) => ctx > GRANDE ? Math.min(500, OWN[tipo(m)]?.minAmpia || 500) : 500;
-const fotoCpu = (m: Open["model"], ctx: number) => !!OWN[tipo(m)].fotoCpu || ctx > GRANDE;
+const pocaCache = (m: Pick<Open["model"], "arch" | "sizeGB">, ctx: number) => ctx > GRANDE ? Math.min(500, OWN[tipo(m)]?.minAmpia || 500) : 500;
+const fotoCpu = (m: Open["model"], ctx: number) => !!OWN[tipo(m)]?.fotoCpu || ctx > GRANDE;
 /** Cache degli esperti possibile con il motore nostro, e blocco di lettura con cui la si ottiene. */
-export function ownCache(m: Open["model"], ctx: number, vision: boolean, vram: number, w: Weights, unica = sistema.unificata): { ub: number; ahead: number; cache: number; intero?: boolean } {
-  if (unica) return { ahead: 0, ...cacheUnica(m, ctx, vision, vram, w) };
+export function ownCache(m: Open["model"], ctx: number, vision: boolean, vram: number, w: Weights, unica = sistema.unificata): { ub: number; ahead: number; cache: number; intero?: boolean; foto?: boolean } {
+  if (unica) return { ahead: 0, ...cacheUnica(m, ctx, vision, vram, w) }; if (!OWN[tipo(m)]) return disponi(m, ctx, vision, vram, w);
   const t = OWN[tipo(m)], volte = ctx / 65536, grande = ctx > GRANDE, kv = grande ? kvMB(w, ctx) * .28125 / .54 : kvMB(w, ctx, 4096, t.kv8);
   // Con le finestre più ampie il margine scende a 350 MB: provato fino a 130, senza cali.
   const left = vram - w.rest - kv - (volte > 1 ? (t.largo || (v => (v - 1) * 335))(volte) : 0) - (grande ? 350 : FREE) - (!vision ? 0 : fotoCpu(m, ctx) ? Math.min(60, t.image) : t.image);
-  const con = (min: number) => t.ub.find(([, , mb]) => left - mb >= min), [ub, ahead, mb] = (grande ? con(t.minAmpia || 500) || con(pocaCache(m, ctx)) : con(minCache(w, tipo(m)))) || t.ub.at(-1)!;
-  return { ub, ahead, cache: Math.floor(Math.min(left - mb, w.experts)) };
+  const con = (min: number) => t.ub.find(([, , mb]) => left - mb >= min), [ub, ahead, mb] = (grande ? con(t.minAmpia || 500) || con(pocaCache(m, ctx)) : con(minCache(w, m))) || t.ub.at(-1)!;
+  return { ub, ahead, cache: Math.floor(Math.min(left - mb, w.experts)), foto: vision && fotoCpu(m, ctx) };
 }
 /** Finestra automatica del motore nostro: la più ampia misurata sul modello, se restano abbastanza VRAM per la cache e RAM per gli altri esperti. */
 export function ownCtx(m: Open["model"], vram: number, w: Weights, vision = false, ram = os.freemem() / 2 ** 20, unica = sistema.unificata): number {
   if (unica) return ctxUnica(m, vram, w, vision);
   // Il 27B: la finestra ampia solo se resta tutto sulla scheda, altrimenti ogni token in più sposta calcoli sul processore.
   const t = interi(m); if (t) { const c = [t.ctx, 24576].find(c => { const r = intero(m, c, vram, w); return r && !r.cpu && (r.mtp || !w.mtp); }) || [16384, 12288, 8192].find(c => intero(m, c, vram, w)); return Math.min(m.ctxTrain || 16384, c || t.ctxStretto); }
-  // Con i modelli densi ogni 1.000 token di finestra tolgono 170 MB ai pesi fissi: 8192 è il compromesso misurato.
-  if (!m.moe) return Math.min(m.ctxTrain || 8192, 8192);
-  const top = Math.min(OWN[tipo(m)].ctx, m.ctxTrain || 32768), wide = [131072, 98304, 65536, 49152, 32768].filter(c => c <= top); return wide.find(c => { const { ub, cache } = ownCache(m, c, vision, vram, w, false); return ub > 1024 && cache >= minCache(w, tipo(m)) && (c <= 65536 || ram >= w.experts - cache + 2300); })
+  // Con i modelli che girano ogni 1.000 token di finestra tolgono 170 MB ai pesi fissi: 8192 è il compromesso misurato.
+  if (!m.moe && gira(m, vram)) return Math.min(m.ctxTrain || 8192, 8192);
+  if (nuovo(m, vram)) {
+    const l = [65536, 49152, 32768, 24576, 16384, 12288, 8192].filter(c => c <= (m.ctxTrain || 32768)); if (!l.length) return m.ctxTrain!;
+    // Densi: la più ampia che lascia tutto sulla scheda, con le bozze se il file le ha (per un documento lungo si allarga comunque). Se non ce n'è, 16384: più in là ogni token sposta calcoli sul processore.
+    if (!m.moe) return l.find(c => c >= 16384 && disponiDenso(m, c, vision, vram, w)?.bozze) || l.find(c => c >= 16384 && disponiDenso(m, c, vision, vram, w)?.cpu === 0) || l.find(c => c <= 16384 && disponiDenso(m, c, vision, vram, w)) || Math.min(l[0], 16384);
+    const p = l.filter(c => c <= (suDisco(w) ? 32768 : 65536)).map(c => ({ c, ...disponi(m, c, vision, vram, w) })), ampie = p.filter(x => x.c >= 32768);
+    return (ampie.find(x => x.intero) || ampie.find(x => (x.ub > 1024 || suDisco(w)) && x.cache >= minCache(w, m)) || p.find(x => x.c >= 16384 && (x.intero || x.cache >= 1000)) || p.find(x => x.intero || x.cache >= 500) || p.at(-1)!).c;
+  }
+  const top = Math.min(OWN[tipo(m)].ctx, m.ctxTrain || 32768), wide = [131072, 98304, 65536, 49152, 32768].filter(c => c <= top); return wide.find(c => { const { ub, cache } = ownCache(m, c, vision, vram, w, false); return ub > 1024 && cache >= minCache(w, m) && (c <= 65536 || ram >= w.experts - cache + 2300); })
     // Con poca VRAM conta più la finestra del blocco di lettura.
     || wide.find(c => c <= 65536 && ownCache(m, c, vision, vram, w, false).cache >= 1000) || autoCtx(m, vram, w, vision);
+}
+/** Il modello gira bene con questa finestra e questa VRAM? */
+const ciSta = (m: Open["model"], c: number, vision: boolean, vram: number, w: Weights, own: boolean): boolean => {
+  if (own) { if (interi(m)) return !!intero(m, c, vram, w); if (!m.moe) return gira(m, vram) ? fissi(m, c, vram, w) >= 300 : !!disponiDenso(m, c, vision, vram, w); const x = ownCache(m, c, vision, vram, w, false); return c <= (OWN[tipo(m)]?.max || GRANDE) && (!!x.intero || x.cache >= pocaCache(m, c)); }
+  return w.rest + kvMB(w, c) + (m.moe ? 2600 : 700) + (vision ? 1100 : 0) <= vram;
+};
+/** Finestra automatica quando in quella di partenza un documento non entra intero: la più stretta che lo contiene, fra quelle che questo computer regge. Se nessuna basta resta quella di partenza:
+ *  allargarla e poi leggere solo una parte del documento costerebbe velocità per niente. */
+export function allarga(m: Open["model"], base: number, serve: number, vision: boolean, vram: number | undefined, w: Weights | undefined, own: boolean): number {
+  return !w || !vram || utile(base) >= serve ? base : gradino(serve, c => c > base && c <= (m.ctxTrain || base) && ciSta(m, c, vision, vram, w, own)) || base;
 }
 /** La finestra scelta a mano, oppure la più ampia fra quelle più strette che ci sta davvero: con meno, il modello non partirebbe o finirebbe in RAM, dieci volte più lento.
  *  Fino a 131.072 token con il motore ufficiale resta la scelta dell'utente: lì sa dividere da sé il modello fra scheda e RAM. */
 export function riduci(m: Open["model"], chiesta: number, vision: boolean, vram: number | undefined, w: Weights | undefined, own: boolean): number {
   if (!w || !vram || !own && chiesta <= GRANDE) return Math.min(chiesta, GRANDE);
-  const sta = (c: number) => own ? interi(m) ? !!intero(m, c, vram, w) : !m.moe ? fissi(m, c, vram, w) >= 300 : c <= (OWN[tipo(m)].max || GRANDE) && ownCache(m, c, vision, vram, w, false).cache >= pocaCache(m, c) : w.rest + kvMB(w, c) + (m.moe ? 2600 : 700) + (vision ? 1100 : 0) <= vram;
+  const sta = (c: number) => ciSta(m, c, vision, vram, w, own);
   return [chiesta, 524288, 393216, 262144, 196608, ...FINESTRE].find(c => c <= chiesta && sta(c)) || (own ? chiesta : Math.min(chiesta, autoCtx(m, vram, w, vision)));
 }
 /** Quanti agenti fanno crescere davvero la scrittura totale, misurato con la scheda da 8 GB: Qwen4 passa da 69 a 110 token/s con quattro. Con Inkling e Gemma il totale resta
@@ -132,7 +179,7 @@ export function agentiInsieme(m: Pick<Open["model"], "arch" | "moe" | "sizeGB">,
  *  suo per non starci. undefined se non parte. */
 export function prevedi(m: Open["model"], w: Weights, vram: number, ram: number, nostro: boolean, unica = sistema.unificata, massima = sistema.finestraMax): { ctx: number; intero: boolean } | undefined {
   const l = enginesFor(m, vram, nostro ? { exe: "", label: "", own: true } : null, { exe: "", label: "" }, unica)[0];
-  if (l.own) try { const ctx = ownCtx(m, vram, w, false, ram, unica); llamaArgs({ model: m, ctx, vision: false }, vram, w, 8, true, unica); return { ctx, intero: true }; } catch { return; }
+  if (l.own) try { const ctx = ownCtx(m, vram, w, false, ram, unica); llamaArgs({ model: m, ctx, vision: false }, vram, w, 8, true, unica); return { ctx, intero: unica || !!m.moe || !nuovo(m, vram) || disponiDenso(m, ctx, false, vram, w)?.cpu === 0 }; } catch { if (unica || !nuovo(m, vram) || m.ternario) return; }
   const ctx = Math.min(massima, autoCtx(m, vram, w)); if (!m.moe) { const c = [ctx, 16384, 8192].find(c => c <= ctx && w.rest + kvMB(w, c) + 700 <= vram); return c ? { ctx: c, intero: true } : unica ? undefined : { ctx: Math.min(ctx, 16384), intero: false }; }
   if (!m.engram && !unica) return { ctx, intero: vram > w.rest + kvMB(w, ctx) + 1500 }; return llamaArgs({ model: m, ctx, vision: false }, vram, w, 8, false, unica).some(x => /^--moe-cache-(mib|fit)$/.test(x)) ? { ctx, intero: true } : undefined;
 }
@@ -150,7 +197,7 @@ export function llamaArgs(o: Pick<Open, "model" | "ctx" | "vision"> & { posti?: 
   // Con la memoria unica la RAM è la stessa: se il modello non ci sta tutto, la scelta automatica lo riverserebbe nello swap (misurato con Gemma 4 26B su 8 GB: 7 GB).
   // Lì la cache degli esperti si calcola qui, con il contesto a 8 bit: ogni MB dato al contesto è un esperto in più da leggere dal disco.
   const stretto = !!(unica && m.moe && w && vram && w.rest + w.experts + kvMB(w, o.ctx) + MARGIN + 400 > vram), qui = !!m.moe && (m.engram || stretto);
-  const small = o.ctx > 32768 || own && !!m.moe && !!OWN[tipo(m)]?.kv8 || !own && stretto && !m.engram; if (small) { const t = own && o.ctx > GRANDE ? "q4_0" : "q8_0"; a.push("-ctk", t, "-ctv", t); }
+  const small = o.ctx > 32768 || own && !!m.moe && (OWN[tipo(m)] ? !!OWN[tipo(m)].kv8 : !!w && suDisco(w)) || !own && stretto && !m.engram; if (small) { const t = own && o.ctx > GRANDE ? "q4_0" : "q8_0"; a.push("-ctk", t, "-ctv", t); }
   // Modelli con tabella n-gram (Qwen4): resta su disco e se ne leggono solo le righe richieste.
   if (m.engram) a.push("--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU");
   if (own) {
@@ -161,13 +208,17 @@ export function llamaArgs(o: Pick<Open, "model" | "ctx" | "vision"> & { posti?: 
         // Le immagini le legge il processore: 1 GB di VRAM serve di più al modello, che lavora a ogni parola.
         ...(o.vision ? ["--no-mmproj-offload"] : []), ...(r.cpu ? ["--n-cpu-ffn", String(r.cpu), "-t", String(Math.max(2, Math.min(16, cores - 4)))] : []), ...(r.mtp ? ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"] : [])];
     }
+    if (!m.moe && !gira(m, vram)) {
+      const r = disponiDenso(m, o.ctx, o.vision, vram, w); if (!r) throw new Error(tr("VRAM insufficiente: chiudi i programmi che usano la scheda (browser, giochi) e riprova"));
+      return [...a.filter((x, i) => !/^-ct[kv]$/.test(x) && !/^-ct[kv]$/.test(a[i - 1] || "")), "-ngl", "99", ...(r.otto ? ["-ctk", "q8_0", "-ctv", "q8_0"] : []), "-ub", String(r.bozze || 512), "-b", String(r.bozze || (r.cpu ? 512 : 2048)), ...(r.foto ? ["--no-mmproj-offload"] : []), ...(r.cpu ? ["--n-cpu-ffn", String(r.cpu), ...fili] : []), ...(r.bozze ? ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"] : [])];
+    }
     if (!m.moe) {
       const mb = fissi(m, o.ctx, vram, w), kv = (d: string) => ["-ctk" + d, "q8_0", "-ctv" + d, "q8_0"]; if (mb < 300) throw new Error(tr`VRAM insufficiente: ne servono altri ${300 - mb} MB`);
-      return [...a.filter((x, i) => !/^-ct[kv]$/.test(x) && !/^-ct[kv]$/.test(a[i - 1] || "")), "-ngl", "99", "--giostra", String(mb), "-md", m.bozza!, "-ngld", "99", "--spec-type", "draft-tree", "--spec-draft-n-max", String(DENSI[m.arch!].nodi),
+      return [...a.filter((x, i) => !/^-ct[kv]$/.test(x) && !/^-ct[kv]$/.test(a[i - 1] || "")), "-ngl", "99", "--giostra", String(mb), "-md", m.bozza!, "-ngld", "99", "--spec-type", "draft-tree", "--spec-draft-n-max", String(giro(m).nodi),
         ...kv(""), ...(/dflash/i.test(m.bozza!) ? [] : kv("d")), "-fa", "on", "-ub", "1024", "-b", "1024", "--ctx-checkpoints", "2"];
     }
-    const { ub, cache } = ownCache(m, o.ctx, o.vision, vram, w, false), minima = pocaCache(m, o.ctx); if (cache < minima) throw manca(cache + 500 - minima);
-    return [...a, ...(o.vision && fotoCpu(m, o.ctx) ? ["--no-mmproj-offload"] : []), "-ngl", "99", "-cmoe", "--moe-cache-mib", String(cache), "-ub", String(ub), "-b", String(ub), ...fili];
+    const { ub, cache, intero: pieno, foto } = ownCache(m, o.ctx, o.vision, vram, w, false), minima = pocaCache(m, o.ctx); if (pieno) return [...a, "-ngl", "99", "-ub", String(ub), "-b", String(ub)]; if (cache < minima) throw manca(cache + 500 - minima);
+    return [...a, ...(foto ? ["--no-mmproj-offload"] : []), "-ngl", "99", "-cmoe", "--moe-cache-mib", String(cache), "-ub", String(ub), "-b", String(ub), ...fili];
   }
   // Modelli a esperti più grandi della VRAM: gli esperti stanno in RAM e quelli usati spesso in una cache sulla scheda.
   if (m.moe && !(qui && w && vram)) a.push("--moe-cache-fit", "--fit-target", o.vision ? "2100" : "900");
@@ -194,17 +245,23 @@ export function pocaRam(registro: string, libera: number, totale: number): strin
 }
 export async function openLlama(o: Open): Promise<Backend> {
   const key = crypto.randomBytes(24).toString("hex"), scheda = await sistema.scheda(), free = scheda?.libera || undefined, list = enginesFor(o.model, sistema.ostacoli(scheda).length ? undefined : free); let w: Weights | undefined; try { w = weigh(o.model); } catch {}
-  const riserva = list.length > 1 && fermato(o.model.id, list[0].label) && !!list.shift(); let date = 0;
+  let riserva = false, date = 0; while (list.length > 1 && fermato(o.model.id, list[0].label)) { list.shift(); riserva = true; }
   let l = list[0]; if (!l) { const j = jobs.get("motore"); throw new Error(j?.state === "scarico" ? tr`Il motore si sta ancora scaricando (${Math.floor(j.done / j.total * 100)}%): riprova fra poco.` : tr("Manca il motore: installalo dalla pagina Modelli o con  vertex motore installa")); }
   // Un modello denso molto più grande della memoria comune non è lento: blocca il computer. Meglio dirlo prima di caricarlo.
   const totale = os.totalmem() / 2 ** 20; if (sistema.unificata && !o.model.moe && w && w.rest + kvMB(w, 8192) + 400 > totale * .75) throw new Error(TROPPO(w.rest + kvMB(w, 8192) + 400, free || totale / 2));
-  const chiesta = o.ctx, scelta = chiesta && Math.max(chiesta, loadSettings().ctx); let piano: Piano | undefined; // scelta: senza il tetto del modello, com'è nelle impostazioni
-  const scegli = async (less = 0) => {
-    piano = undefined; if (l.own && sistema.unificata && free && w) { piano = await pianifica(o.model, w, free - less, chiesta, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)); o = { ...o, ctx: piano.ctx }; }
+  const chiesta = o.ctx, scelta = chiesta && Math.max(chiesta, loadSettings().ctx); let piano: Piano | undefined, normale = 0, provati = Infinity; const serve = chiesta ? 0 : o.serve || 0; // normale: la finestra automatica prima di allargarla. provati: token per cui, su un Mac, allargarla non è bastato. scelta: senza il tetto del modello, com'è nelle impostazioni
+  let tolti = 0; const scegli = async (less = 0) => {
+    piano = undefined; if (l.own && sistema.unificata && free && w) { piano = await pianifica(o.model, w, free - less, chiesta, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)); normale = piano.ctx;
+      if (serve > utile(normale)) { const c = gradino(serve, c => c > normale && c <= (o.model.ctxTrain || normale)), p = c && await pianifica(o.model, w, free - less, c, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)).catch(() => undefined); if (p && p.ctx > normale) piano = p; else provati = serve; }
+      o = { ...o, ctx: piano.ctx }; }
     else if (chiesta) o = { ...o, ctx: riduci(o.model, chiesta, o.vision, free && free - less, w, !!l.own) };
-    else o = { ...o, ctx: l.own && free && w ? ownCtx(o.model, free - less, w, o.vision) : Math.min(sistema.finestraMax, autoCtx(o.model, free, w, o.vision)) };
+    else { normale = l.own && free && w ? ownCtx(o.model, free - less, w, o.vision) : Math.min(sistema.finestraMax, l.semplice && !sistema.unificata ? 32768 : Infinity, autoCtx(o.model, free, w, o.vision)); o = { ...o, ctx: Math.min(l.own ? Infinity : Math.max(normale, sistema.finestraMax), allarga(o.model, normale, serve, o.vision, free && free - less, w, !!l.own)) }; }
+    tolti = less;
   };
-  const annota = (e: unknown, n?: Exe) => registra(`${l.label} non parte con ${o.model.id}${n ? `, passo a ${n.label}` : ""}: ${(e as Error).message}`), passa = (n: Exe, e: unknown) => { annota(e, n); l = n; };
+  const annota = (e: unknown, n?: Exe) => registra(`${l.label} non parte con ${o.model.id}${n ? `, passo a ${n.label}` : ""}: ${(e as Error).message}`), passa = (n: Exe, e: unknown) => { annota(e, n); ripiego = !!(l.own || l.semplice) && !n.semplice; l = n; }; let ripiego = false; // ripiego: il nostro non parte, si usa l'ufficiale
+  // Un modello mai misurato: prima di scegliere si chiede al motore quanta memoria gli serve. Se non lo sa valgono i numeri prudenti.
+  const ignoto = !!(l.own && !sistema.unificata && free && w && nuovo(o.model, free));
+  if (ignoto && !CONTI.has(o.model.path)) { const c = await chiedi(l.exe, o.model, suDisco(w!), suDisco(w!) ? DISCO : {}, o.signal).catch(() => undefined); o.signal?.throwIfAborted(); if (c) CONTI.set(o.model.path, c); registra(`${o.model.id} non è fra i modelli misurati: ${c ? "conto della memoria fatto dal motore" : "il motore non sa fare il conto, uso i numeri prudenti"}`); }
   // Se il motore nostro non sa stimare un modello insolito si usa quello ufficiale. Se il modello non ci sta, invece, non ci starebbe nemmeno lì.
   try { await scegli(); } catch (e) { if (!list[1] || (e as any).troppo) throw e; passa(list[1], e); await scegli(); }
   let proc!: Awaited<ReturnType<typeof launch>>, url = "", http!: ReturnType<typeof client>;
@@ -223,17 +280,17 @@ export async function openLlama(o: Open): Promise<Backend> {
   const ramPrima = os.freemem() / 2 ** 30;
   for (let less = 0; ; less += 900) {
     const nostro = { ...base, VERTEX_STORE: "1", VERTEX_PROFILE: profile, VERTEX_RITMO: RITMO }, solo = { VERTEX_SOLO_TESTO: "1" }, testo = o.vision ? {} : solo;
-    const env = !l.own ? base : sistema.unificata ? nostro : interi(o.model) ? { ...base, ...testo } : !o.model.moe ? { ...base, ...solo, VERTEX_GIOSTRA: "1", GGML_OP_OFFLOAD_MIN_BATCH: "1" }
+    const env = !l.own ? base : sistema.unificata ? nostro : interi(o.model) ? { ...base, ...testo } : !o.model.moe ? !gira(o.model, free || 0) ? { ...base, ...testo } : { ...base, ...solo, VERTEX_GIOSTRA: "1", GGML_OP_OFFLOAD_MIN_BATCH: "1" }
       // RAM che deve restare dopo aver riempito lo scaffale: leggendo, il driver ne prende altri 470 MB e i punti di ritorno 250. Le immagini, che qui legge il processore, un giga in più: con 800 ne restavano 100.
-      : { ...(o.ctx > GRANDE ? { VERTEX_SHELF_MARGIN_MIB: process.env.VERTEX_SHELF_MARGIN_MIB || (o.vision ? "2000" : "1000") } : {}), ...nostro, ...testo, ...OWN[tipo(o.model)].env, ...(free && w ? { VERTEX_AHEAD: String(ownCache(o.model, o.ctx, o.vision, free - less, w).ahead) } : {}) };
+      : { ...(o.ctx > GRANDE ? { VERTEX_SHELF_MARGIN_MIB: process.env.VERTEX_SHELF_MARGIN_MIB || (o.vision ? "2000" : "1000") } : {}), ...nostro, ...testo, ...(OWN[tipo(o.model)] ? OWN[tipo(o.model)].env : w && suDisco(w) ? DISCO : {}), ...(free && w ? { VERTEX_AHEAD: String(ownCache(o.model, o.ctx, o.vision, free - less, w).ahead) } : {}) };
     if (l.own) { fs.mkdirSync(path.dirname(profile), { recursive: true }); fs.writeFileSync(RITMO, String(loadSettings().ritmo)); }
     posti = postiCon(o.agenti || (l.own && INSIEME[tipo(o.model)] ? loadSettings().agenti || -1 : 0), less); const port = await freePort(); url = "http://127.0.0.1:" + port; http = client(url, key);
     try {
-      const chi = l; proc = await launch({ exe: l.exe, url, onExit: esito => { segnaCaduta(o.model.id, chi.label, !!chi.own, esito); o.onExit(esito); }, signal: o.signal, env,
+      const chi = l; proc = await launch({ exe: l.exe, url, onExit: esito => { segnaCaduta(o.model.id, chi.label, !!(chi.own || chi.semplice), esito); o.onExit(esito); }, signal: o.signal, env,
         args: [...llamaArgs({ ...o, posti }, free && free - less, w, undefined, l.own, undefined, piano), "--host", "127.0.0.1", "--port", String(port), "--cors-origins", "localhost", "--slot-save-path", DIRS.kv, ...loadSettings().extraArgs] }); break;
     } catch (e) {
       if (o.signal?.aborted) throw e;
-      if (free && (o.model.moe || l.own) && less < (l.own ? 900 : 1800) && (!(piano || chiesta || interi(o.model)) || await scegli(less + 900).then(() => true, () => false))) continue;
+      if (free && (o.model.moe || l.own) && less < (l.own ? 900 : 1800) && (!(piano || chiesta || interi(o.model) || ignoto || o.ctx > normale) || await scegli(less + 900).then(() => true, () => false))) continue;
       const next = list[list.indexOf(l) + 1]; if (!next) { annota(e); const via = mancanti(); if (via.length) throw new Error(tr`Il motore non parte. ${GUASTO(via)} Per rimetterli: pagina Modelli, Ripara, oppure  vertex motore installa`); throw e; }
       passa(next, e); less = -900; await scegli();
     }
@@ -242,7 +299,8 @@ export async function openLlama(o: Open): Promise<Backend> {
   // Alcuni template rifiutano certe combinazioni: si provano senza generare nulla e si tiene la prima accettata.
   const thinking: any = {}; for (const e of ["minimo", "normale", "alto"] as Effort[]) for (const x of thinkingOptions(e, { levels, effort })) { thinking[e] = x; if (await http.json("/apply-template", { messages: [{ role: "user", content: "a" }], ...x }).then(() => true, () => false)) break; }
   return {
-    lento: riserva ? tr("Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.") : scelta > o.ctx ? tr`La finestra di ${scelta.toLocaleString(locale())} token scelta nelle impostazioni è troppo ampia per questo modello su questo computer: uso ${o.ctx.toLocaleString(locale())}. Con "Automatica" la sceglie sempre Vertex.` : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
+    base: chiesta ? undefined : normale, perServire: chiesta ? undefined : t => l.own && sistema.unificata ? t >= provati ? o.ctx : gradino(t, c => c <= (o.model.ctxTrain || o.ctx)) || o.ctx : Math.min(l.own ? Infinity : Math.max(normale, sistema.finestraMax), allarga(o.model, normale, t, o.vision, free && free - tolti, w, !!l.own)),
+    lento: ripiego ? tr("Con questo modello il motore di Vertex non parte: uso quello di riserva (llama.cpp ufficiale), di solito più lento. Il motivo è nel registro, vertex.log.") : riserva ? tr("Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.") : scelta > o.ctx ? tr`La finestra di ${scelta.toLocaleString(locale())} token scelta nelle impostazioni è troppo ampia per questo modello su questo computer: uso ${o.ctx.toLocaleString(locale())}. Con "Automatica" la sceglie sempre Vertex.` : !chiesta && o.ctx > normale ? tr`Per leggere tutto il documento ho allargato la finestra da ${normale.toLocaleString(locale())} a ${o.ctx.toLocaleString(locale())} token.` + (o.ctx > GRANDE ? " " + tr("Con una finestra così ampia le prestazioni potrebbero scendere.") : "") : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
     label: l.label, piano: fatto && (() => fatto.intero ? tr`tutto in memoria, blocchi da ${fatto.ub}` : tr`${Math.round(fatto.cache / w!.experts * 100)}% degli esperti in memoria (${fatto.cache} MB), blocchi da ${fatto.ub}`), ctx: props.default_generation_settings?.n_ctx || o.ctx, ...proc,
     stop: () => { if (proc.alive()) dimenticaCadute(o.model.id, l.label); return proc.stop(); },
     caps: { slots: true, tokenize: true, grammar: true, levels, effort, resize: false }, thinking, posti, postiCon,

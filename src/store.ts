@@ -86,6 +86,9 @@ export const store = {
   /** Tutto ciò che il modello ha ricevuto in questa chat, anche dentro esplorazioni e aiutanti. */
   ricevuti: (chat: string) => db.prepare("SELECT role, name, content, meta FROM messages WHERE chat=? AND role IN ('user','tool')").all(chat) as unknown as Pick<Row, "role" | "name" | "content" | "meta">[],
   docs: (chat: string) => db.prepare("SELECT * FROM docs WHERE chat=?").all(chat) as unknown as Doc[],
+  doc: (id: string) => db.prepare("SELECT * FROM docs WHERE id=?").get(id) as unknown as Doc | undefined,
+  /** I documenti di tutte le chat, dalla più recente. path: solo per le foto e per i file di una cartella, che non servono qui: quelli si ritrovano nella cartella. */
+  biblioteca: () => (db.prepare("SELECT d.id, d.name, d.kind, d.pages, c.title titolo, c.updated quando FROM docs d JOIN chats c ON c.id=d.chat WHERE d.path='' AND instr(d.name,'/')=0 AND d.name NOT IN ('testo incollato','pasted text') ORDER BY c.updated DESC, d.rowid DESC LIMIT 400").all() as any[]).map(d => ({ id: d.id, name: d.name, pages: d.pages, scansione: d.kind === "scansione", titolo: d.titolo, quando: d.quando })) as { id: string; name: string; pages: number; scansione: boolean; titolo: string; quando: number }[],
   setDocTokens: (id: string, n: number) => { db.prepare("UPDATE docs SET tokens=? WHERE id=?").run(n, id); },
   // Copie dei file prima di ogni modifica, per annullare un turno.
   addSnap(s: Omit<Snap, "id">): number { return Number(db.prepare("INSERT INTO snaps(chat,turn,root,path,before,after) VALUES(?,?,?,?,?,?)").run(s.chat, s.turn, s.root, s.path, s.before, s.after).lastInsertRowid); },

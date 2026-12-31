@@ -1,3 +1,4 @@
+import type { Foglio, Richiesta } from "./ocr.ts";
 /** La scheda video, per quanto se ne può sapere prima di avviare un motore. */
 export interface Scheda {
   nome: string;
@@ -30,6 +31,9 @@ export interface Sistema {
   attivo(pid: number, exe: string): boolean;        // quel processo è ancora quel programma?
   cartella(segno?: AbortSignal): Promise<string>;   // finestra di scelta di una cartella, "" se si annulla. Il segno la chiude
   modello(segno?: AbortSignal): Promise<string[]>;  // lo stesso per i file di un modello: se è diviso in parti se ne possono scegliere più di uno
+  pagine(r: Richiesta): Promise<Foglio[]>;          // le pagine di un PDF scansionato: ne riconosce il testo, oppure le disegna
+  preparaScansioni(nota: string): Promise<void>;    // dove il riconoscimento del testo va preparato una volta sola, lo fa in anticipo. nota: il file in cui ricordarsi di averlo fatto
+  attesaScansione(): string;                        // che cosa dire a chi aspetta, se la prima pagina tarda. "" dove non c'è niente da preparare
   appunti(testo: string): Promise<void>;            // copia negli appunti
   apri(url: string): void;                          // apre il browser
   estrai(file: string, dove: string): boolean;

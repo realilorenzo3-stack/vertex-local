@@ -91,6 +91,17 @@ test("server esterni dall'interfaccia: chiavi nascoste e conservate, blocco copi
 test("file del progetto: ricerca per nome e menzione come documento", async () => {
   assert.deepEqual((await pipe("GET", `files?ws=${encodeURIComponent(W)}&q=a.js`)).j[0], "src/a.js"); assert.deepEqual((await pipe("GET", "files?ws=&q=a")).j, []); const c = mk({ workspace: W }), a = await pipe("POST", `chats/${c.id}/mention`, { path: "src/a.js" }), b = await pipe("POST", `chats/${c.id}/mention`, { path: "src/a.js" }); assert.equal(a.s, 200); assert.equal(a.j.id, b.j.id); assert.equal((await pipe("POST", `chats/${c.id}/mention`, { path: "../../fuori.txt" })).s, 404);
 });
+/** Un PDF di una pagina con un rettangolo e nessuna parola. */
+const disegno = () => { const corpo = "0.2 0.4 0.9 rg 100 300 250 180 re f", o = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<<>>>>", `<</Length ${corpo.length}>>stream\n${corpo}\nendstream`]; let s = "%PDF-1.4\n"; const p = o.map((x, i) => { const q = s.length; s += `${i + 1} 0 obj${x}endobj\n`; return q; }), q = s.length; return Buffer.from(s + `xref\n0 5\n0000000000 65535 f \n${p.map(x => String(x).padStart(10, "0") + " 00000 n \n").join("")}trailer<</Size 5/Root 1 0 R>>\nstartxref\n${q}\n%%EOF`, "latin1"); };
+test("un disegno in PDF nominato con @ arriva come foto, e una volta sola", { skip: !["win32", "darwin"].includes(process.platform) }, async () => {
+  fs.writeFileSync(path.join(W, "disegno.pdf"), disegno()); const c = mk({ workspace: W }), chiedi = () => pipe("POST", `chats/${c.id}/mention`, { path: "disegno.pdf" }), a = await chiedi(), b = await chiedi(); fs.rmSync(path.join(W, "disegno.pdf"));
+  assert.equal(a.s, 200, JSON.stringify(a.j)); assert.equal(a.j.immagini.length, 1); assert.match(a.j.avviso, /disegno\.pdf: non riesco a riconoscere il testo/); assert.deepEqual(b.j.immagini, a.j.immagini); assert.equal(store.docs(c.id).filter(d => d.kind === "img").length, 1);
+});
+test("una ricerca a vuoto dice quali PDF non ha guardato, ma solo se c'entrano", async () => {
+  fs.writeFileSync(path.join(W, "disegno.pdf"), disegno()); try {
+    const cerca = async (glob?: string) => (await T.runTool("search", { regex: "introvabile", ...(glob ? { glob } : {}) }, { workspace: W, maxChars: 4000 } as any)); assert.match(await cerca(), /^nessun risultato\. La ricerca non guarda dentro i PDF.*read.*: disegno\.pdf$/); assert.match(await cerca("*.pdf"), /disegno\.pdf/); assert.equal(await cerca("src/**"), "nessun risultato"); if (["win32", "darwin"].includes(process.platform)) await assert.rejects(T.runTool("read", { path: "disegno.pdf" }, { workspace: W, maxChars: 4000 } as any), /solo immagini.*nominarlo con @/);
+  } finally { fs.rmSync(path.join(W, "disegno.pdf")); }
+});
 test("copia della chat, esportazione, differenze dei file", async () => {
   const c = mk({ workspace: W, auto: 1 }), prima = fs.readFileSync(path.join(W, "src/a.js"), "utf8"); await go(c, "uno", [{ calls: [["edit", { path: "src/a.js", old: "a = 1", new: "a = 9" }]] }, { text: "**Fatto**" }]); await go(c, "due", [{ text: "secondo" }]);
   const d = (await pipe("GET", `chats/${c.id}/diff`)).j; assert.equal(d[0].path, "src/a.js"); assert.equal(d[0].add, 1); assert.equal(d[0].state, "modificato"); const e = (await pipe("GET", `chats/${c.id}/export`)).j; assert.match(e.text, /## uno[\s\S]*> edit src\/a\.js[\s\S]*\*\*Fatto\*\*[\s\S]*## due/); assert.match(e.name, /\.md$/);

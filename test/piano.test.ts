@@ -45,9 +45,9 @@ test("piano: gli argomenti del motore sono gli stessi della stima", () => {
 test("piano: legge la stima del motore", () => {
   assert.deepEqual(leggiStima("MTL0 1698 1862 294 \nHost 20139 0 113 \n", 1000), { fisso: 2967, tutto: 3967 }); assert.equal(leggiStima("error: failed\n", 0), undefined); assert.equal(leggiStima("", 0), undefined);
 });
-test("piano: il motore nostro serve ogni modello a esperti solo se sa stimare", () => {
+test("piano: il motore nostro serve ogni modello, e la gestione degli esperti si accende solo se sa stimare", () => {
   const d = path.join(TMP, "m"), b = { exe: "u", label: "ufficiale" }; for (const x of ["con", "senza"]) fs.mkdirSync(path.join(d, x), { recursive: true }); fs.writeFileSync(path.join(d, "con", "llama-fit-params"), "");
-  const quali = (x: string, m: any) => enginesFor(m, 4096, { exe: path.join(d, x, "llama-server"), label: "nostro", own: true }, b, true).map(e => e.label).join(); assert.equal(quali("con", nuovo), "nostro,ufficiale"); assert.equal(quali("senza", nuovo), "ufficiale"); assert.equal(quali("con", { arch: "llama" }), "ufficiale");
+  const quali = (x: string, m: any) => enginesFor(m, 4096, { exe: path.join(d, x, "llama-server"), label: "nostro", own: true }, b, true).map(e => e.label + (e.own ? "*" : "")).join(); assert.equal(quali("con", nuovo), "nostro*,ufficiale"); assert.equal(quali("senza", nuovo), "nostro,ufficiale"); assert.equal(quali("con", { arch: "llama" }), "nostro,ufficiale");
 });
 test("motore ufficiale di riserva su Mac: un modello a esperti che non ci sta legge dal disco, non riempie lo swap", () => {
   const uff = (mem: number, unica = true) => llamaArgs({ model: nuovo, ctx: 16384, vision: false }, mem, w, 8, false, unica).join(" ");

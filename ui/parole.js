@@ -16,7 +16,7 @@ export const CONFERME = [
   { v: 2, nome: dopo("Senza conferme"), corto: dopo("senza conferme"), nota: dopo("esegue anche i comandi: usalo solo in cartelle di prova") },
 ];
 /** Le finestre che si possono scegliere. 0: decide Vertex. Le ultime due servono ai progetti grandi, e il motore le riduce se la memoria non basta. */
-export const FINESTRE = [[0, dopo("la più ampia che non rallenta il modello")], ...[8192, 16384, 32768, 65536, 131072].map(x => [x, ""]), [262144, dopo("le prestazioni potrebbero scendere")], [524288, dopo("le prestazioni potrebbero scendere")]];
+export const FINESTRE = [[0, dopo("si allarga da sola se un documento non ci sta")], ...[8192, 16384, 32768, 65536, 131072].map(x => [x, ""]), [262144, dopo("le prestazioni potrebbero scendere")], [524288, dopo("le prestazioni potrebbero scendere")]];
 export const RAGIONAMENTO = [["minimo", dopo("Minimo"), dopo("risponde subito")], ["normale", dopo("Normale"), dopo("ragiona se serve")], ["alto", dopo("Alto"), dopo("ragiona a lungo, più lento")]];
 export const spazio = e => e.did === "riassunto" ? tr`Ho riassunto i messaggi più vecchi: da ${num(e.before)} a ${num(e.after)} token` : e.did === "appunti" ? tr`Ho trasformato in appunti i passaggi già fatti: da ${num(e.before)} a ${num(e.after)} token` : tr`Ho tolto dal contesto i testi già usati: da ${num(e.before)} a ${num(e.after)} token`;
 /** Quando è successo, detto come lo direbbe una persona. */

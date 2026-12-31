@@ -33,7 +33,7 @@ export default {
   "senza conferme": "never asks",
   "esegue anche i comandi: usalo solo in cartelle di prova": "runs commands too: only use it in test folders",
   "Finestra di contesto": "Context window",
-  "la più ampia che non rallenta il modello": "the largest that does not slow the model down",
+  "si allarga da sola se un documento non ci sta": "widens by itself if a document does not fit",
   "le prestazioni potrebbero scendere": "performance may drop",
   "Minimo": "Minimal",
   "risponde subito": "answers right away",

@@ -12478,6 +12478,50 @@ index 0000000..cfeb004
 +    if (!o.empty()) { std::ofstream u(o, std::ios::app); u << np; for (int x : t) u << ' ' << x; u << '\n'; }
 +    delete al; if (dc) llama_free(dc); llama_free(tc); llama_model_free(tm); if (dm) llama_model_free(dm); return 0;
 +}
+diff --git a/tools/fit-params/fit-params.cpp b/tools/fit-params/fit-params.cpp
+index 99082e5..8d6ea31 100644
+--- a/tools/fit-params/fit-params.cpp
++++ b/tools/fit-params/fit-params.cpp
+@@ -26,6 +26,11 @@ int llama_fit_params(int argc, char ** argv) {
+     llama_backend_init();
+     llama_numa_init(params.numa);
+ 
++    // vertex: the server asks for the logits of one token per sequence, not of the whole batch. Without this the estimate has up to 1 MiB too much for each token of the ubatch
++    if (params.fit_params_print && params.n_outputs_max == 0) {
++        params.n_outputs_max = params.n_parallel > 0 ? params.n_parallel : 1;
++    }
++
+     auto mparams = common_model_params_to_llama(params);
+     auto cparams = common_context_params_to_llama(params);
+ 
+diff --git a/tools/server/CMakeLists.txt b/tools/server/CMakeLists.txt
+index 631ef6c..c486dcc 100644
+--- a/tools/server/CMakeLists.txt
++++ b/tools/server/CMakeLists.txt
+@@ -82,5 +82,5 @@ set(TARGET llama-server)
+ add_executable(${TARGET} main.cpp)
+ install(TARGETS ${TARGET} RUNTIME)
+ 
+-target_link_libraries(${TARGET} PRIVATE llama-server-impl)
++target_link_libraries(${TARGET} PRIVATE llama-server-impl llama-fit-params-impl)
+ target_compile_features(${TARGET} PRIVATE cxx_std_17)
+diff --git a/tools/server/main.cpp b/tools/server/main.cpp
+index 7f17c56..8b61aa4 100644
+--- a/tools/server/main.cpp
++++ b/tools/server/main.cpp
+@@ -1,5 +1,12 @@
++#include <cstring>
++
+ int llama_server(int argc, char ** argv);
++int llama_fit_params(int argc, char ** argv);
+ 
+ int main(int argc, char ** argv) {
++    // "llama-server fit-params ...": the memory a model needs with this engine, without loading it. One program instead of two: each would carry its own copy of the CUDA code
++    if (argc > 1 && std::strcmp(argv[1], "fit-params") == 0) {
++        return llama_fit_params(argc - 1, argv + 1);
++    }
+     return llama_server(argc, argv);
+ }
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
 index 0be126f..29bb489 100644
 --- a/tools/server/server-context.cpp

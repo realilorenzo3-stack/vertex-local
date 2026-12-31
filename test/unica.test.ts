@@ -12,8 +12,8 @@ const q: any = { path: "q.gguf", arch: "qwen4exp", moe: true, engram: true, ctxT
 const i: any = { path: "i.gguf", arch: "inkling2_loop", moe: true, ctxTrain: 1048576 }, wi = { experts: 7523, lazy: 0, rest: 1181, kvPerToken: 32768, kvFixed: 800, win: 1024 };
 const per = (m: any, w: any) => (mem: number, vista = false) => { const ctx = ownCtx(m, mem, w, vista, 8000, true); return { ctx, a: llamaArgs({ model: m, ctx, vision: vista }, mem, w, 8, true, true) }; }, qwen = per(q, w), ink = per(i, wi), cache = (x: { a: string[] }) => +v(x.a, "--moe-cache-mib");
 
-test("memoria unica: il motore nostro solo per i modelli misurati", () => {
-  for (const [m, atteso] of [[q, "n,u"], [i, "n,u"], [{ arch: "altro", moe: true }, "u"]] as [any, string][]) assert.equal(enginesFor(m, 4096, a, b, true).map(e => e.exe).join(), atteso);
+test("memoria unica: il motore nostro per tutti, con le sue opzioni solo dove è stato misurato o sa stimare", () => {
+  for (const [m, atteso] of [[q, "n,u"], [i, "n,u"], [{ arch: "altro", moe: true }, "n,u"], [{ arch: "llama" }, "n,u"]] as [any, string][]) { const l = enginesFor(m, 4096, a, b, true); assert.equal(l.map(e => e.exe).join(), atteso); assert.equal(!!l[0].own, m === q || m === i); }
 });
 test("memoria unica, Qwen4: 8 GB con finestra da 32768 e circa 1 GB di esperti, 16 GB più ampia, da 24 GB tutto in memoria", () => {
   const m8 = qwen(4096), m16 = qwen(8192), m24 = qwen(16384);

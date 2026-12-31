@@ -16,6 +16,8 @@ export interface Backend {
   ctx: number;                                  // finestra reale
   caps: Caps;
   piano?(): string;                             // che cosa sta in memoria, per la diagnosi
+  base?: number;                                // la finestra automatica senza documenti lunghi, se questa è stata allargata per farceli stare
+  perServire?(token: number): number;           // la finestra che si aprirebbe per tanti token: serve a sapere se vale la pena ricaricare
   lento?: string;                               // perché qui sarà più lento o la finestra più piccola, da dire all'utente
   modelName?: string;                           // nome da mettere nella richiesta, se il server lo pretende
   thinking?: Record<Effort, object>;            // opzioni di ragionamento provate sul modello all'avvio
@@ -33,7 +35,7 @@ export interface Backend {
   stop(): Promise<void>;
   kill(): void;                                 // uscita immediata del programma
 }
-export interface Open { model: Model; ctx: number; vision: boolean; onExit: (esito?: number | string | null) => void; signal?: AbortSignal; /** Agenti che devono poter lavorare insieme: 0 nessuno, -1 quanti conviene, altrimenti il numero scelto dall'utente. */ agenti?: number }
+export interface Open { model: Model; ctx: number; vision: boolean; onExit: (esito?: number | string | null) => void; signal?: AbortSignal; /** Agenti che devono poter lavorare insieme: 0 nessuno, -1 quanti conviene, altrimenti il numero scelto dall'utente. */ agenti?: number; /** Con la finestra automatica: token che devono starci, perché un documento entri intero. */ serve?: number }
 
 /** Il nome di un motore come si mostra. Dentro Vertex (registro, cadute.json, nomi delle chat salvate su disco) resta quello italiano: la lingua può cambiare, e quei confronti no. */
 export const nomeMotore = (x: string): string => { const n = /^motore vertex (\d+)$/.exec(x)?.[1]; return n ? tr`motore vertex ${n}` : x; };

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Scheda, Sistema } from "./tipi.ts";
 import { tr } from "../lingua.ts";
+import { inParallelo, LATO, LATO_FOTO, OCR_WINDOWS } from "./ocr.ts";
 
 // Windows cerca un programma prima nella cartella corrente e poi nel PATH: un "git.exe" messo dentro un progetto scaricato partirebbe al posto di quello vero, solo aprendo la cartella.
 // Con questa variabile si cerca solo nel PATH. Vale per ciò che avvia Vertex; i comandi approvati dall'utente la ritrovano com'era, altrimenti "build.cmd" dentro uno script smetterebbe di funzionare.
@@ -52,6 +53,8 @@ export const windows: Sistema = {
   attivo: (pid, exe) => { try { return execFileSync("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"], { encoding: "utf8", windowsHide: true }).toLowerCase().includes(`"${path.basename(exe).toLowerCase()}"`); } catch { return false; } },
   cartella: segno => scegli("$d=New-Object Windows.Forms.FolderBrowserDialog; $d.Description=" + fraApici(tr("Cartella di lavoro per Vertex")), "$d.SelectedPath", segno),
   modello: segno => scegli("$d=New-Object Windows.Forms.OpenFileDialog; $d.Multiselect=$true; $d.Title=" + fraApici(tr("Scegli il file del modello. Se è diviso in parti, ne basta una")) + "; $d.Filter=" + fraApici(tr("Modelli GGUF") + " (*.gguf)|*.gguf"), "$d.FileNames", segno).then(x => x.split(/\r?\n/).filter(Boolean)),
+  preparaScansioni: async () => {}, attesaScansione: () => "",
+  pagine: r => inParallelo(r, p => ["powershell.exe", [...PS, OCR_WINDOWS], { VERTEX_PDF: r.file, VERTEX_PAGINE: p.join(","), VERTEX_LATO: String(r.cartella ? LATO_FOTO : LATO), VERTEX_IMMAGINI: r.cartella || "" }]),
   appunti: testo => new Promise((ok, no) => { const p = execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "[Console]::InputEncoding=[Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())"], { windowsHide: true }, e => e ? no(e) : ok()); p.stdin!.end(testo); }),
   apri: url => { spawn("cmd", ["/c", "start", "", url], { stdio: "ignore", detached: true, windowsHide: true }).unref(); },
   estrai: (file, dove) => spawnSync(path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe"), ["-xf", file, "-C", dove], { windowsHide: true }).status === 0,

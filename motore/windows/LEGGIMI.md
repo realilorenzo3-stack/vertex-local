@@ -1,12 +1,24 @@
 # Motore di Vertex per Windows
 
-È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 9.600 righe aggiunte in 86 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
+È llama.cpp b13718 (licenza MIT) con una modifica nostra, `vertex.patch`: circa 9.600 righe aggiunte in 89 file (oltre 1.000 righe sono le operazioni per i pesi ternari, prese da una proposta MIT). Serve per i modelli più grandi della VRAM, in tre modi diversi:
 
 - **a esperti** (Qwen4 35B A3B, Inkling 2 Mini, Gemma 4 26B A4B, Nemotron 3.5 Bolt 74B, Qwen3.8 Flash-Next): la scheda tiene gli esperti più usati e ne scambia pochi alla volta;
 - **27B** (Qwen3.8 27B e la sua versione ternaria Bonsai): sta tutto sulla scheda, o quasi, e le bozze sono nello stesso file;
 - **densi grandi** (Llama 3.3 70B, Ripple 65B): a ogni parola servono tutti i pesi, quindi i pesi girano (**giostra**) e ogni giro controlla molte parole insieme (**albero**).
 
-Vertex lo usa solo per questi modelli, dove è stato misurato. Per gli altri usa llama.cpp ufficiale.
+Vertex lo usa per **tutti** i modelli. Per quelli qui sopra le opzioni vengono dalle misure; per gli altri le calcola prima di partire (vedi "Modelli mai misurati"). llama.cpp ufficiale resta solo come riserva: se il nostro non parte, Vertex passa a quello e lo dice.
+
+## Modelli mai misurati (dalla 12)
+Un modello uscito domani parte così:
+1. **Il conto lo fa il motore.** `llama-server.exe fit-params --fit-print on -m MODELLO …` prepara il modello senza caricarne i pesi, in mezzo secondo, e scrive quanti MB di scheda servono per pesi, contesto e calcoli. È uno strumento di llama.cpp, messo dentro lo stesso programma: da solo peserebbe altri 128 MB. Una correzione: contava le probabilità di tutto il blocco invece che di una parola, fino a 3 GB in più.
+2. **Vertex lo chiede** per ogni blocco di lettura e per due finestre, e se lo ricorda in `conti.json` (`src/backends/calcola.ts`).
+3. **Le regole sono quelle dei modelli misurati** (`disponi` e `disponiDenso` in `src/backends/llama.ts`):
+   - a esperti: il blocco più grande che lascia abbastanza esperti sulla scheda. Se gli esperti non stanno nemmeno in RAM, blocchi grandi e poca cache, mai sotto quella che serve a 8 token;
+   - denso: tutto sulla scheda se ci sta. Altrimenti il processore calcola la parte finale (FFN) dei primi livelli, quanti bastano. La scelta automatica di llama.cpp invece sposta livelli interi, ed è più lenta.
+
+Se il motore non sa fare il conto valgono numeri prudenti. Se con quelli non parte, il motore di Vertex sceglie da sé, come farebbe quello ufficiale.
+
+Un'architettura nuova (non un modello nuovo di una già nota) va prima aggiunta a llama.cpp: poi si porta la nostra modifica sulla sua versione aggiornata.
 
 ## Modelli a esperti: cosa cambia
 | Parte | Cosa fa |

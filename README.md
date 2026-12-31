@@ -4,7 +4,7 @@ An AI agent and chat for the computer you already have. Vertex runs large open m
 
 ![Vertex fixing a failing test with Qwen4 35B](immagini/agent.webp)
 
-**1.0.0 is the first stable version.** It has been used at length on one PC and one Mac. If yours is different, [tell us](https://github.com/realilorenzo3-stack/vertex-local/issues) how it goes: that is how we find out where it breaks.
+**1.0.1 fixes the first stable version.** It reads scanned PDFs, keeps long documents whole, and runs every model on its own engine. It has been used at length on one PC and one Mac. If yours is different, [tell us](https://github.com/realilorenzo3-stack/vertex-local/issues) how it goes: that is how we find out where it breaks.
 
 The interface, in the browser and in the terminal, is in English and Italian. It follows the language of your computer, and you can change it in **Settings**. The models answer in the language you write in.
 
@@ -14,13 +14,13 @@ The interface, in the browser and in the terminal, is in English and Italian. It
 
 | | Windows | macOS |
 |---|---|---|
-| File | [Vertex-1.0.0-windows-setup.exe](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.0/Vertex-1.0.0-windows-setup.exe) | [Vertex-1.0.0-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.0/Vertex-1.0.0-mac.dmg) |
+| File | [Vertex-1.0.1-windows-setup.exe](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-windows-setup.exe) | [Vertex-1.0.1-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-mac.dmg) |
 | System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
 | Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
 | Memory | 16 GB of RAM | 8 GB, more is better |
 | Disk | 3 GB for the engine, plus 7 to 24 GB for a model | 7 to 24 GB for a model |
 
-Everything the program needs is inside, Node included. Don't take the files called "Source code": they are for developers, and don't contain the Vertex engine. Prefer not to install anything? Take [Vertex-1.0.0-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.0/Vertex-1.0.0-windows.zip), extract it and open `vertex.cmd`.
+Everything the program needs is inside, Node included. Don't take the files called "Source code": they are for developers, and don't contain the Vertex engine. Prefer not to install anything? Take [Vertex-1.0.1-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-windows.zip), extract it and open `vertex.cmd`.
 
 AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each file is on the [release page](https://github.com/realilorenzo3-stack/vertex-local/releases).
 
@@ -55,6 +55,8 @@ Tokens per second while writing. PC: GeForce RTX 5060 with 8 GB, 16 GB of RAM. M
 
 Against llama.cpp b13718 with the same files, on that PC, Vertex writes about 1.3 times faster with Qwen4 35B and twice as fast with Inkling 2 Mini. It reads 2.2 and 1.9 times faster. The weights are the same files, untouched.
 
+**Every model runs on the Vertex engine**, including one released yesterday. The ones above have settings we measured. For the others, Vertex asks its engine how much memory they need and works the settings out the first time, so they may run a little below their best. A brand-new architecture needs an engine update first, as with anything built on llama.cpp. The official llama.cpp is only a spare: it steps in when our engine can't open a model, and Vertex tells you.
+
 Models of 20 to 76 GB also run on the PC, reading from the SSD what does not fit in memory: Nemotron 3.5 Bolt 74B at 12–16 tokens per second, Qwen3.8 Flash-Next at 4–7.
 
 ### Larger windows
@@ -71,8 +73,9 @@ Filling the largest window takes about 6 minutes, the first time only. After tha
 ## What it does
 - **Works on a folder**: reads, searches, edits and runs commands. It asks first, shows every changed line, and can undo. Undo skips files over 10 MB and, when a command made the change, files ignored by git and the `dist` and `build` folders.
 - **Keeps the context small**: instructions and tools take 375 tokens with Qwen4 and 941 with Inkling when a project is open, about 40 in a plain chat. When the window fills, it condenses it while you read.
-- **Large projects**: the context window goes up to 524,288 tokens with Qwen4 35B and 262,144 with Inkling. You choose it in **Settings** or with `/window` in the terminal. It is never automatic, because performance may drop: see [Larger windows](#larger-windows).
-- **Reads** PDF, Word, Excel, PowerPoint, code and images.
+- **Documents**: a file you attached to one chat is there for the others too. Pick it from the paperclip, type `@` and its name, or use `/attach` in the terminal. If your question is about it, Vertex offers to reopen it. Delete the chat and the document goes with it.
+- **Large projects**: the context window goes up to 524,288 tokens with Qwen4 35B and 262,144 with Inkling. You choose it in **Settings** or with `/window` in the terminal. The automatic window grows by itself when an attached document wouldn't fit. Above 131,072 tokens performance may drop: see [Larger windows](#larger-windows).
+- **Reads** PDF, Word, Excel, PowerPoint, code and images. Scanned PDFs go through the text recognition built into Windows or macOS, offline; a few letters may come out wrong.
 - **Window, browser or terminal**: with the same chats and the same model in memory. After installing, **Vertex in the terminal** is in the Start menu; in the zip, open `vertex.cmd` for the browser and `terminale.cmd` for the terminal.
 - **Agents**: the model can split a job among sub-agents, or you start one yourself by typing `@agent` and the task, and keep chatting while it works. Each starts with an empty context and brings back only its report. With Qwen4 35B up to four work at the same time; with models that gain nothing from it they take turns.
 - **Commands, MCP connections, an OpenAI-compatible endpoint**: all off until you turn them on.

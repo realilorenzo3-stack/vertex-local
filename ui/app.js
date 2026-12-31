@@ -1,5 +1,5 @@
 // Avvio. Questo file non importa nulla: se in memoria c'è ancora una versione vecchia, deve comunque riuscire a dirlo. Per questo i suoi testi sono qui in tutte e due le lingue.
-const VERSIONE = "1.0.0";
+const VERSIONE = "1.0.1";
 const inglese = document.documentElement.lang === "en", fermo = (titolo, testo) => { document.title = titolo; document.body.replaceChildren(Object.assign(document.createElement("div"), { className: "fermo" })); const d = document.body.firstChild, h = document.createElement("h1"), p = document.createElement("p"); h.textContent = titolo; p.textContent = testo; d.append(h, p); };
 try {
   const s = await fetch("/api/state").then(r => r.json());

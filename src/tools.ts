@@ -7,7 +7,7 @@ import https from "node:https";
 import net from "node:net";
 import zlib from "node:zlib";
 import { sistema } from "./sistema/index.ts";
-import { extract, focus, htmlText, numeriPagina } from "./docs.ts";
+import { DA_SCANSIONE, extract, focus, htmlText, numeriPagina, SoloImmagini } from "./docs.ts";
 import { avvia } from "./processo.ts";
 import { estraneo, leggi, nonTesto, scrivi, type Codifica } from "./testo.ts";
 import { applyEdit, comeIlFile, syntax } from "./edit.ts";
@@ -48,6 +48,7 @@ export function toolsOf(c: Kit, aiutante = false): any[] {
 /** Chiave per ciò che il template aggiunge a questi strumenti. */
 export const pesoDi = (tools: any[]) => tools.length ? JSON.stringify(tools).length : 0;
 export const NEEDS_OK = new Set(["edit", "write", "run"]);
+const UFFICIO = /\.(pdf|docx|xlsx|pptx)$/i;
 export const READ_ONLY = new Set(["list", "search", "read", "web_search", "web_read", "recall"]);
 
 const NAMES: Record<string, string> = { bash: "run", shell: "run", powershell: "run", execute: "run", exec: "run", grep: "search", rg: "search", glob: "list", ls: "list", dir: "list", cat: "read", read_file: "read", view: "read", open: "read", str_replace: "edit", edit_file: "edit", replace: "edit", write_file: "write", create: "write", create_file: "write", fetch: "web_read", web_fetch: "web_read", task: "delegate", subagent: "delegate" };
@@ -137,6 +138,7 @@ export interface Ctx {
   focus?: string;                                                      // cosa si sta cercando: i file lunghi si leggono per parti pertinenti
   snap?: (root: string, rel: string, before: Buffer | null, after: Buffer) => (() => void) | void; // copia prima di ogni modifica. Restituisce come toglierla, se la scrittura non riesce
   recall?: (id: number | undefined, query: string | undefined) => string;
+  dico?: (x: string) => void;                                          // che cosa sta succedendo, quando un file richiede tempo
 }
 const BOM = "\ufeff";
 /** PowerShell aggiunge un segno invisibile in testa ai file UTF-8, che rompe JSON e script: si toglie, se prima non c'era. */
@@ -170,11 +172,15 @@ export async function runTool(name: string, a: any, c: Ctx): Promise<string> {
       const dirs = new Map<string, number>(); for (const f of l) { const d = f.split("/").slice(0, -1).slice(0, 3).join("/") || "."; dirs.set(d, (dirs.get(d) || 0) + 1); }
       return clip(pm`${l.length} file in ${dirs.size} cartelle. Usa un pattern per vederli, per esempio src/**\n` + [...dirs].map(([d, n]) => `${d}/ (${n})`).join("\n"), c.maxChars);
     }
-    case "search": return spread(await searchSafe(inside(c.workspace, "."), need("regex"), typeof a.glob === "string" ? a.glob : undefined, c.signal), Math.min(c.maxChars, c.focus ? 3500 : 8000)) || pm("nessun risultato");
+    case "search": return spread(await searchSafe(inside(c.workspace, "."), need("regex"), typeof a.glob === "string" ? a.glob : undefined, c.signal), Math.min(c.maxChars, c.focus ? 3500 : 8000)) || (() => {
+      // La ricerca non apre PDF e documenti Office: senza dirlo, il modello conclude che il testo non c'è.
+      const g = typeof a.glob === "string" ? a.glob : undefined, l = projectFiles(inside(c.workspace, ".")).filter(f => UFFICIO.test(f) && globOk(f, g));
+      return pm("nessun risultato") + (l.length ? pm`. La ricerca non guarda dentro i PDF e i documenti Office: aprili con read. Qui ci sono: ${l.slice(0, 8).join(", ")}` + (l.length > 8 ? pm` e altri ${l.length - 8}` : "") : "");
+    })();
     case "read": {
-      const { full: p, note } = existing(c.workspace, need("path")); if (fs.statSync(p).size > 30e6) throw new Error(pm("file troppo grande")); const office = /\.(pdf|docx|xlsx|pptx)$/i.test(p);
+      const { full: p, note: corretto } = existing(c.workspace, need("path")); if (fs.statSync(p).size > (/\.pdf$/i.test(p) ? 100e6 : 30e6)) throw new Error(pm("file troppo grande")); const office = UFFICIO.test(p);
       const buf = fs.readFileSync(p); if (!office && !leggi(buf)) throw new Error(pm("file binario"));
-      const lines = (office ? numeriPagina((await extract(p, buf)).text) : leggi(buf)!.testo).split(/\r?\n/); if (lines.length > 1 && !lines.at(-1)) lines.pop();
+      const doc = office ? await extract(p, buf, c.dico).catch(e => { throw e instanceof SoloImmagini ? new Error(e.message + pm(". L'utente può allegarlo, o nominarlo con @ nel messaggio: le pagine arrivano come immagini.")) : e; }) : undefined, note = corretto + (doc?.scansioni ? `[${DA_SCANSIONE()}]\n` : ""), lines = (doc ? numeriPagina(doc.text) : leggi(buf)!.testo).split(/\r?\n/); if (lines.length > 1 && !lines.at(-1)) lines.pop();
       // File lungo aperto senza dire da dove: sfogliarlo tutto riempirebbe la finestra. Si danno la struttura e le parti vicine alla domanda.
       const size = lines.reduce((s, l) => s + l.length + 1, 0), q = c.focus || c.ask;
       if (q && !a.from && size > (c.focus ? Math.min(7000, c.maxChars) : Math.max(12000, c.maxChars * 2.5))) { const t = focus(lines, q, c.focus ? Math.min(5500, c.maxChars) : c.maxChars); if (t) return note + t; }
@@ -200,7 +206,7 @@ export async function runTool(name: string, a: any, c: Ctx): Promise<string> {
       for (const b of h.split(/class="result results_links/).slice(1)) { const l = /class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/s.exec(b); if (!l || /duckduckgo\.com\/y\.js/.test(l[1])) continue; const u = /uddg=([^&"]+)/.exec(l[1]); out.push(`${out.length + 1}. ${htmlText(l[2])}\n${u ? decodeURIComponent(u[1]) : l[1]}\n${htmlText(/class="result__snippet"[^>]*>(.*?)<\/a>/s.exec(b)?.[1] || "").slice(0, 220)}`); if (out.length >= 6) break; }
       if (!out.length) throw new Error(pm("la ricerca non ha dato risultati (il servizio può limitare le richieste automatiche)")); return out.join("\n\n");
     }
-    case "web_read": { const r = await web(need("url"), c.signal), n = new URL(r.url).pathname; const t = /pdf/.test(r.type) ? numeriPagina((await extract("a.pdf", r.body)).text) : /html/.test(r.type) ? htmlText(r.body.toString("utf8")) : /text|json|xml/.test(r.type) ? r.body.toString("utf8") : (await extract(n, r.body)).text; return clip(t, c.maxChars); }
+    case "web_read": { const r = await web(need("url"), c.signal), n = new URL(r.url).pathname; const t = /pdf/.test(r.type) ? numeriPagina((await extract("a.pdf", r.body, c.dico)).text) : /html/.test(r.type) ? htmlText(r.body.toString("utf8")) : /text|json|xml/.test(r.type) ? r.body.toString("utf8") : (await extract(n, r.body)).text; return clip(t, c.maxChars); }
   }
   throw new Error(pm`strumento sconosciuto: ${name}`);
 }

@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sistema } from "./sistema/index.ts";
-import { DIRS, loadSettings, registra, type Effort } from "./config.ts";
+import { DIRS, gradino, GRANDE, loadSettings, registra, utile, type Effort } from "./config.ts";
 import { tr } from "./lingua.ts";
 import type { Model } from "./models.ts";
 import { errorText, nomeMotore, type Backend, type Caps } from "./backends/types.ts";
@@ -58,6 +58,8 @@ async function* integro(corpo: any, b: Backend, signal?: AbortSignal): AsyncGene
 }
 /** L'errore da mostrare se il motore è caduto. Aspetta che lo sia davvero, così il messaggio dopo trova Vertex pronto a riavviarlo. */
 const caduto = async (b: Backend) => !b.finito || await b.finito(8000) ? new Error(tr`Il ${nomeMotore(b.label)} si è chiuso all'improvviso. Manda di nuovo il messaggio: riparte da solo.`) : undefined;
+/** Dopo quanto tempo senza bisogno una finestra molto ampia torna a quella normale. */
+const TORNA = 5 * 60e3;
 export class Engine {
   model?: Model; vision = false; state: "spento" | "caricamento" | "pronto" = "spento";
   b?: Backend; onState: () => void = () => {};
@@ -125,21 +127,30 @@ export class Engine {
   }
   private set(s: Engine["state"]) { this.state = s; this.onState(); }
 
-  /** Il motore è già pronto per questa richiesta, senza ricaricare nulla? agenti: 0 se non servono, -1 quanti conviene, altrimenti quanti insieme. Averne uno in più non è un motivo per ricaricare. */
-  pronto(model: Model, ctx: number, vision: boolean, agenti = 0): boolean {
-    ctx = this.chiesta(model, ctx); const b = this.b; if (!(b?.alive() && this.state === "pronto" && this.model?.id === model.id && (this.vision || !(vision && model.vision) || model.engine !== "llama"))) return false;
+  /** Il motore è già pronto per questa richiesta, senza ricaricare nulla? agenti: 0 se non servono, -1 quanti conviene, altrimenti quanti insieme. Averne uno in più non è un motivo per ricaricare.
+   *  serve: con la finestra automatica, i token che devono starci. Se non ci stanno e il computer ne regge una più ampia si ricarica. Se una molto ampia non serve più da qualche minuto si torna a quella normale: subito no, ricaricare per un saluto in un'altra chat costa mezzo minuto. */
+  pronto(model: Model, ctx: number, vision: boolean, agenti = 0, serve?: number): boolean {
+    const auto = !ctx; ctx = this.chiesta(model, ctx, serve); const b = this.b; if (!(b?.alive() && this.state === "pronto" && this.model?.id === model.id && (this.vision || !(vision && model.vision) || model.engine !== "llama"))) return false;
+    if (auto && serve !== undefined) { const larga = b.ctx > GRANDE && !!b.base; if (larga && utile(b.base!) < serve) this.usata = Date.now(); if (this.cresce(serve) || larga && Date.now() - this.usata > TORNA) return false; }
     return (!agenti || !b.postiCon || b.postiCon(agenti) === (b.posti || 1)) && (this.wantedCtx === ctx || b.caps.resize && ctx <= b.ctx);
   }
-  private chiesta(model: Model, ctx: number) { if (!ctx && model.engine !== "llama") ctx = 32768; return model.ctxTrain ? Math.min(ctx, model.ctxTrain) : ctx; } // 0 = decide il motore interno
-  async ensure(model: Model, ctx: number, vision: boolean, signal?: AbortSignal, agenti = 0): Promise<void> {
-    if (this.pronto(model, ctx, vision, agenti)) { ctx = this.chiesta(model, ctx); if (this.wantedCtx !== ctx) this.totale = this.wantedCtx = ctx; return; }
-    ctx = this.chiesta(model, ctx); vision = vision && model.vision; await this.soli(signal); await this.unload(); this.set("caricamento");
+  private usata = 0; // l'ultima volta che è servita la finestra molto ampia
+  /** Per tanti token il motore aprirebbe una finestra più ampia di questa? */
+  cresce(serve: number): boolean { const b = this.b; return !!b && !this.wantedCtx && utile(b.ctx) < serve && (b.perServire?.(serve) || 0) > b.ctx; }
+  private stretti = new Set<string>(); // modelli di LM Studio che non si sono caricati con una finestra più ampia
+  private chiesta(model: Model, ctx: number, serve = 0) { if (!ctx && model.engine !== "llama") ctx = model.engine === "lmstudio" && serve > utile(32768) && !this.stretti.has(model.id) ? gradino(serve) || 32768 : 32768; return model.ctxTrain ? Math.min(ctx, model.ctxTrain) : ctx; } // 0 = decide il motore interno
+  async ensure(model: Model, ctx: number, vision: boolean, signal?: AbortSignal, agenti = 0, serve?: number): Promise<void> {
+    if (this.pronto(model, ctx, vision, agenti, serve)) { ctx = this.chiesta(model, ctx, serve); if (this.wantedCtx !== ctx) this.totale = this.wantedCtx = ctx; return; }
+    const auto = !ctx; ctx = this.chiesta(model, ctx, serve); vision = vision && model.vision; await this.soli(signal); await this.unload(); this.set("caricamento");
     try {
-      const nb: Backend = await OPEN[model.engine]({ model, ctx, vision, signal, agenti, onExit: () => { if (this.b === nb) { this.b = undefined; this.chat = ""; this.senzaPosti(); this.set("spento"); } } });
+      const nb: Backend = await OPEN[model.engine]({ model, ctx, vision, signal, agenti, serve: auto ? serve : 0, onExit: () => { if (this.b === nb) { this.b = undefined; this.chat = ""; this.senzaPosti(); this.set("spento"); } } });
       this.b = nb; this.model = model; this.vision = vision; this.wantedCtx = ctx; this.totale = Math.min(nb.ctx, ctx || nb.ctx); this.senzaPosti();
-      this.chat = ""; this.chatTokens = 0; this.dirty = false; this.saveErrors = 0; this.counts.clear(); this.extra.clear(); this.dropMarks(); this.speed = speeds()[model.id] || { read: 0, write: 0 };
+      this.usata = Date.now(); this.chat = ""; this.chatTokens = 0; this.dirty = false; this.saveErrors = 0; this.counts.clear(); this.extra.clear(); this.dropMarks(); this.speed = speeds()[model.id] || { read: 0, write: 0 };
       this.set("pronto");
-    } catch (e) { this.b = undefined; this.set("spento"); throw e; }
+    } catch (e) {
+      this.b = undefined; this.set("spento"); if (!auto || model.engine !== "lmstudio" || ctx <= 32768 || signal?.aborted) throw e;
+      this.stretti.add(model.id); return this.ensure(model, 0, vision, signal, agenti); // con quella ampia LM Studio non lo carica: meglio quella di sempre
+    }
   }
   async unload(save = true) {
     await this.soli(); clearTimeout(this.idle); const b = this.b; if (!b) { if (this.state !== "spento") this.set("spento"); return; }

@@ -6,6 +6,9 @@ on:
       modello:
         description: "Modello da far rispondere (inkling, qwen4...). Vuoto: nessuno"
         default: ""
+      denso:
+        description: "Indirizzo di un GGUF denso e piccolo, da far rispondere con il motore di Vertex preso dalla v0.8.2. Vuoto: nessuno"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -42,3 +45,24 @@ jobs:
           (./vertex.command -p "Quanto fa 12*12? Rispondi solo con il numero." --modello "$MODELLO" > risposta.txt 2>&1; echo "uscita $?" >> risposta.txt) & p=$!
           for i in $(seq 1 18); do sleep 20; kill -0 $p 2>/dev/null || break; echo "$(date +%T) cpu e memoria: $(ps -axo %cpu,rss,comm | grep llama-server | head -1 | cut -c1-20) | $(tail -1 "$D/logs/motore.log" 2>/dev/null | cut -c1-160)"; done
           echo "--- risposta"; cat risposta.txt; echo "--- motore"; grep -iE "moe|cache|buffer size|offload|n_ctx|timing|tokens per|error|warn|gpu name|family" "$D/logs/motore.log" | tail -70; vm_stat | head -8
+      - name: Un modello denso con il motore di Vertex
+        if: inputs.denso != ''
+        timeout-minutes: 8
+        env: { DENSO: "${{ inputs.denso }}", GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd "$RUNNER_TEMP/estratto/Vertex"; pkill -f bin/vertex.js || true; D="$HOME/Library/Application Support/Vertex"; mkdir -p "$D/models/denso"
+          gh release download v0.8.2 -R realilorenzo3-stack/vertex-local -p '*-mac.dmg' -D "$RUNNER_TEMP/prima"; hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/immagine" "$RUNNER_TEMP"/prima/*.dmg
+          cp -R "$RUNNER_TEMP/immagine/Vertex.app/Contents/Resources/vertex/motore/pronto/"vertex-* "$D/engine/"; hdiutil detach -quiet "$RUNNER_TEMP/immagine"; ls "$D/engine"
+          N="$(basename "$DENSO")"; curl -sSfL -o "$D/models/denso/$N" "$DENSO"; ls -la "$D/models/denso"
+          (./vertex.command -p "Quanto fa 12*12? Rispondi solo con il numero." --modello "${N%.gguf}" > risposta2.txt 2>&1; echo "uscita $?" >> risposta2.txt) & p=$!
+          for i in $(seq 1 18); do sleep 10; kill -0 $p 2>/dev/null || break; ps -axo args | grep '[l]lama-server' | head -1 | cut -c1-400 > comando.txt; done
+          echo "--- risposta"; cat risposta2.txt; echo "--- programma"; cat comando.txt || true; grep -iE "timing|tokens per|error|gpu name|family" "$D/logs/motore.log" | tail -12 || true
+          # Stesso modello, stesse parole, temperatura zero: i due motori devono scrivere lo stesso testo.
+          pkill -f llama-server || true; sleep 2
+          for e in vertex-5 b13718; do
+            "$(find "$D/engine/$e" -name llama-server -type f | head -1)" -m "$D/models/denso/$N" -np 1 -c 4096 --no-ui --offline --host 127.0.0.1 --port 5099 > motore-$e.txt 2>&1 & p=$!
+            for i in $(seq 1 30); do curl -sf http://127.0.0.1:5099/health > /dev/null && break; sleep 1; done
+            curl -s http://127.0.0.1:5099/completion -d '{"prompt":"The three largest cities in Italy are","n_predict":80,"temperature":0,"cache_prompt":false}' | python3 -c "import json,sys; r=json.load(sys.stdin); print(r['content']); print(round(r['timings']['predicted_per_second'],1),'token/s',file=sys.stderr)" > testo-$e.txt
+            kill $p; wait $p || true; echo "--- $e"; cat testo-$e.txt
+          done
+          diff testo-vertex-5.txt testo-b13718.txt && echo "testo identico"

@@ -60,7 +60,11 @@ La pagina **Modelli** li ordina secondo la memoria del Mac e dice, per ognuno ch
 Su un portatile senza ventola una risposta lunga scalda: in **Impostazioni**, **Ritmo** la rallenta e tiene il Mac più fresco (a 70%: 73 gradi invece di 85, 11 token/s invece di 15,5).
 
 ## I motori interni
-Vertex ha un motore suo, costruito su llama.cpp. Rispetto a llama.cpp con le stesse impostazioni, sul PC con scheda NVIDIA scrive circa 1,3 volte più veloce con Qwen4 35B, due volte con Inkling 2 Mini, da due a quattro con Gemma 4 26B; su un Mac da 8 GB da una volta e mezza a oltre sei. La qualità è la stessa. Sul PC serve anche Qwen3.8 27B e i modelli più grandi della memoria (sotto). Su Mac serve tutti i modelli a esperti: tiene in memoria quelli che ci stanno e legge gli altri dal disco. Per il resto usa llama.cpp ufficiale, che fa anche da riserva se il motore di Vertex non parte. Il nome del motore in uso compare nelle impostazioni.
+Vertex ha un motore suo, costruito su llama.cpp. Rispetto a llama.cpp con le stesse impostazioni, sul PC con scheda NVIDIA scrive circa 1,3 volte più veloce con Qwen4 35B, due volte con Inkling 2 Mini, da due a quattro con Gemma 4 26B; su un Mac da 8 GB da una volta e mezza a oltre sei. La qualità è la stessa. Su Mac, con i modelli a esperti, tiene in memoria quelli che ci stanno e legge gli altri dal disco.
+
+**Ogni modello gira con il motore di Vertex**, anche uno uscito ieri. Quelli che abbiamo provato hanno impostazioni misurate. Per gli altri, la prima volta, Vertex chiede al motore quanta memoria serve e calcola le impostazioni da sé: può volerci qualche secondo in più, e la velocità può essere un po' sotto quella che avrebbero con misure apposta. Un'architettura del tutto nuova ha bisogno prima di un aggiornamento del motore, come con ogni programma basato su llama.cpp.
+
+llama.cpp ufficiale resta solo di riserva: entra se il motore di Vertex non riesce ad aprire un modello, e Vertex lo scrive nella chat. Il nome del motore in uso compare nelle impostazioni.
 
 Se il motore di Vertex si chiude da solo due volte di fila con un modello, per un giorno quel modello usa il motore ufficiale. La pagina **Modelli** lo dice, e c'è un pulsante per riprovare subito.
 
@@ -94,7 +98,10 @@ Con il motore di Vertex per Windows girano anche modelli da 20 a 76 GB su 8 GB d
 Prima di usarli chiudi i programmi pesanti: servono quasi tutta la RAM e la scheda. L'SSD lavora di continuo e si scalda; sono letture, che non lo consumano come le scritture. Ogni tanto l'SSD rallenta da solo per qualche decina di secondi, e il modello con lui. Per l'uso di tutti i giorni Qwen4 35B resta molto più veloce. Sui Mac, Nemotron viene proposto da 32 GB in su, dove dovrebbe stare tutto in memoria. I due densi per ora no.
 
 ## Come usarlo
-- **Allega**: PDF, Word, Excel, PowerPoint, testo, codice, immagini. Anche trascinando o incollando. Se chiedi un riassunto di un documento più grande della finestra, Vertex lo legge tutto a tappe.
+- **Allega**: PDF, Word, Excel, PowerPoint, testo, codice, immagini. Anche trascinando o incollando.
+  - **Scansioni**: un PDF fatto di immagini lo legge il riconoscimento del testo di Windows o di macOS, senza rete. Qualche lettera può essere sbagliata. Le pagine senza testo arrivano al modello come immagini.
+  - **Già letti**: un documento allegato in una chat si ritrova nelle altre, dalla graffetta, con `@nome` o con `/allega` nel terminale. Se la domanda ne parla, Vertex propone di riaprirlo. Eliminando la chat sparisce anche il documento.
+  - **Documenti lunghi**: con la finestra automatica Vertex la allarga finché il documento ci sta. Con una finestra scelta a mano, se non ci sta, dice quante parti ha letto. Se chiedi un riassunto lo legge comunque tutto, a tappe.
 - **Cartella**: il modello può leggere, cercare, modificare ed eseguire comandi in quella cartella. Se contiene un file `AGENTS.md`, le sue istruzioni entrano nella chat.
 - **Conferme**: per tutto, solo per i comandi, oppure mai. "Mai" significa che il modello esegue comandi sul computer senza chiedere: usalo solo in cartelle che puoi permetterti di perdere.
 - **Verifica**: un comando, per esempio `npm test`, che parte dopo ogni modifica. Se fallisce, l'errore torna al modello.
@@ -106,7 +113,7 @@ Prima di usarli chiudi i programmi pesanti: servono quasi tutta la RAM e la sche
 - **Mentre risponde** puoi già scrivere il messaggio dopo: parte alla fine. Puoi anche riscrivere un messaggio vecchio, o continuare da lì in una copia.
 
 ### Finestra per i progetti grandi
-La finestra è quanto testo il modello tiene davanti in una volta: file, documenti, chat. Di serie la sceglie Vertex, e va bene quasi sempre. Per un progetto grande puoi portarla a 262.144 o 524.288 token.
+La finestra è quanto testo il modello tiene davanti in una volta: file, documenti, chat. Di serie la sceglie Vertex, e la allarga da sola se alleghi un documento che non ci sta. Per un progetto grande puoi portarla tu a 262.144 o 524.288 token.
 
 Misure con Qwen4 35B sul PC di riferimento (scheda da 8 GB). La prima colonna è la finestra che sceglie Vertex.
 

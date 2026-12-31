@@ -3,11 +3,11 @@
 //  - Oppure li avvia l'utente, scrivendo @nome e il compito: lavorano in sottofondo, e intanto con la chat si può continuare a parlare.
 // Se il motore ha un posto per ognuno lavorano davvero insieme (engine.posto). Altrimenti uno alla volta, al posto della chat, che poi riprende da dov'era.
 import crypto from "node:crypto";
-import { loadSettings, type Effort } from "./config.ts";
+import { loadSettings, utile, type Effort } from "./config.ts";
 import { engine, type Msg, type Posto } from "./engine.ts";
 import { store, type Chat, type Doc } from "./store.ts";
 import type { Model } from "./models.ts";
-import { ATTENTO, aVuoto, composeUser, daGuardare, GUARDA, maiAperto, prudente, sordi, systemPrompt, vistoFinora, vuota, VUOTE_MAX } from "./context.ts";
+import { ATTENTO, avvisoBrani, aVuoto, composeUser, daGuardare, GUARDA, maiAperto, prudente, sordi, systemPrompt, vistoFinora, vuota, VUOTE_MAX } from "./context.ts";
 import { cite } from "./memory.ts";
 import { ordina } from "./testo.ts";
 import { leakedCalls, NEEDS_OK, repairCall, toolsOf, type Kit } from "./tools.ts";
@@ -132,7 +132,7 @@ async function corri(l: Lavoro, chat: Chat, who: Agente | undefined, model: Mode
     await o.collega(attivi(chat)); const { me, tools } = prepara(chat, who, true), ctx = loadSettings().ctx, carica = () => engine.ensure(model, ctx, false, signal, richiesti());
     const lavora = async (posto?: Posto) => {
       const F = posto?.finestra ?? engine.ctx; for (const d of docs) if (!d.tokens) { d.tokens = await engine.count(d.text); store.setDocTokens(d.id, d.tokens); }
-      const u = docs.length ? await composeUser({ count: t => engine.count(t), ctx: F }, l.compito, docs, docs, []) : { sent: l.compito, strani: [] as string[] }; avvisi.push(...u.strani.map(SOSPETTO));
+      const u = docs.length ? await composeUser({ count: t => engine.count(t), ctx: F }, l.compito, docs, docs, [], { spazio: Math.floor(utile(F) * .55 - await engine.count(me.system + JSON.stringify(tools) + l.compito)) }) : { sent: l.compito, strani: [] as string[], docs: [] }; avvisi.push(...u.strani.map(SOSPETTO), ...avvisoBrani(u.docs, docs, F, ctx > 0));
       const r = await svolgi(l, { me, tools, compito: u.sent + vicino(chat), signal, posto, off: officina({ chat: l.chat, turno, chi: l.id, nome: l.nome, compito: l.compito, approve: o.approve(l), signal, avvisa: x => avvisi.push(x), fatti: s, finestra: () => F }) }); ms = Date.now() - l.da; return r;
     };
     // Se il motore è già pronto non si aspetta la chat, che magari sta rispondendo: l'agente prende il suo posto e parte.

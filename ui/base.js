@@ -13,7 +13,7 @@ const TRATTI = {
 };
 export function icona(n) { const s = document.createElementNS("http://www.w3.org/2000/svg", "svg"), p = document.createElementNS("http://www.w3.org/2000/svg", "path"); s.setAttribute("viewBox", "0 0 16 16"); s.setAttribute("class", "i"); s.setAttribute("aria-hidden", "true"); p.setAttribute("d", TRATTI[n] || ""); s.append(p); return s; }
 
-export const S = { stato: null, chat: [], cur: null, uso: null, allegati: [], occupato: false, coda: [], agenti: [], comandi: [], mcp: [], caldo: false, bozza: { workspace: "", web: false, auto: 0, verify: "", effort: "minimo", model: "", agent: "", mcp: [], team: false } };
+export const S = { stato: null, chat: [], cur: null, uso: null, allegati: [], letti: [], proposta: null, occupato: false, coda: [], agenti: [], comandi: [], mcp: [], caldo: false, bozza: { workspace: "", web: false, auto: 0, verify: "", effort: "minimo", model: "", agent: "", mcp: [], team: false } };
 /** Le scelte valide adesso: della chat aperta, o di quella che sta per nascere. */
 export const conf = () => S.cur ? { ...S.cur.chat, mcp: elenco(S.cur.chat.mcp) } : S.bozza;
 export const elenco = x => { try { const l = JSON.parse(x || "[]"); return Array.isArray(l) ? l : []; } catch { return []; } };

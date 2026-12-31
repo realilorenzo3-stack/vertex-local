@@ -8,7 +8,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { sistema } from "./sistema/index.ts";
 import { dopo, lingua, locale, tr } from "./lingua.ts";
-import { DIRS, impostazioniRotte, linguaDi, loadSettings, registra, saveSettings } from "./config.ts";
+import { DATA, DIRS, impostazioniRotte, linguaDi, loadSettings, registra, saveSettings } from "./config.ts";
 import { findLlama, speeds } from "./engine.ts";
 import { conRitmo } from "./backends/llama.ts";
 import { aggiungiTutti, DaRinominare, togli } from "./aggiunti.ts";
@@ -20,11 +20,12 @@ import { nomeMotore } from "./backends/types.ts";
 import { completaMotore, downloadModel, GUASTO, installEngine, jobList, jobs, mancanti, ORIGINE, repoFiles } from "./downloads.ts";
 import { listModels, nomeFile } from "./models.ts";
 import { catalogo, giudizioDi } from "./consigli.ts";
-import { archivioRotto, store } from "./store.ts";
+import { archivioRotto, store, type Doc } from "./store.ts";
 import { allModels, allowed, engine, modelFor, prepare, settle, turn, undo, type Call } from "./agent.ts";
 import * as squadra from "./squadra.ts";
 import { measure, metaOf, systemPrompt } from "./context.ts";
-import { extract, IMAGE } from "./docs.ts";
+import { avvisoVuote, disegnaPagine, extract, IMAGE, SCANSIONE, SoloImmagini } from "./docs.ts";
+import { letti, riapri, ricorda } from "./biblioteca.ts";
 import { agenti, comandi, eliminaAgente, eliminaComando, salvaAgente, salvaComando } from "./agenti.ts";
 import { attivi, chiudiMcp, collegaMcp, mcpTools, pesoMcp, provaMcp, statoMcp } from "./mcp.ts";
 import { diff } from "./edit.ts";
@@ -97,6 +98,22 @@ const isDir = (p: string) => { try { return path.isAbsolute(p) && fs.statSync(p)
 /** GB liberi sul disco dei modelli. */
 /** Ciò che l'utente deve sapere sui suoi dati. */
 const avvisi = () => [...(archivioRotto ? [tr`L'archivio delle chat era rovinato e non si apriva. L'ho messo da parte, senza cancellarlo, e ne ho iniziato uno nuovo: ${archivioRotto}`] : []), ...(impostazioniRotte() ? [tr`Il file delle impostazioni non si leggeva: sono tornate quelle iniziali. Quello di prima è qui: ${impostazioniRotte()}`] : [])];
+/** Pagine di una scansione illeggibile da dare al modello come foto: ognuna occupa più di mille token. */
+const MAX_FOTO = 8;
+const riaperto = (d: Doc) => ({ id: d.id, name: d.name, pages: d.pages, chars: d.text.length, scansioni: d.kind === SCANSIONE ? d.pages : 0 });
+/** Gli allegati lenti da leggere: chat e nome del file, e che cosa dire a chi aspetta. */
+const letture = new Map<string, string>();
+/** Il testo di un allegato. Se non se ne riconosce (scritto a mano, disegni), o il riconoscimento manca, le pagine diventano foto e le guarda il modello: una scansione non si rifiuta mai. */
+async function leggiAllegato(chat: string, name: string, buf: Buffer): Promise<{ r: Awaited<ReturnType<typeof extract>>; foto?: undefined } | { r?: undefined; foto: object }> {
+  const k = chat + "\n" + name; try { return { r: await extract(name, buf, x => letture.set(k, x)) }; } catch (e) {
+    if (e instanceof SoloImmagini) try {
+      const n = Math.min(MAX_FOTO, e.pagine), foto = await disegnaPagine(buf, Array.from({ length: n }, (_, i) => i + 1)), immagini = foto.map((b, i) => { // Il nome viene dal contenuto: la stessa pagina, chiesta di nuovo nella stessa chat, non si aggiunge due volte.
+        const f = crypto.createHash("sha256").update(chat).update(b).digest("hex").slice(0, 24) + ".png", nome = tr`${name}, pagina ${i + 1}`; if (!store.docs(chat).some(d => d.path === f)) { fs.writeFileSync(path.join(DIRS.files, f), b); store.addDoc({ chat, name: nome, kind: "img", text: "", path: f, tokens: 0, pages: 0 }); }
+        return { image: f, name: nome }; });
+      return { foto: { immagini, name, avviso: n < e.pagine ? tr`${name}: non riesco a riconoscere il testo, quindi allego le pagine come foto. Sono ${e.pagine}: prendo le prime ${n}, per le altre dividi il PDF.` : tr`${name}: non riesco a riconoscere il testo, quindi allego le pagine come foto. Serve un modello che veda le immagini.` } };
+    } catch (x) { registra(`pagine di ${path.extname(name)} non disegnate: ${(x as Error).message}`); }
+    throw new Http(422, `${name}: ${(e as Error).message}`); } finally { letture.delete(k); }
+}
 const HIDDEN = "••••";
 /** Le chiavi dei server non tornano mai all'interfaccia. */
 const nascosti = (o: Record<string, string> = {}) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v ? HIDDEN : ""]));
@@ -199,15 +216,23 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     case "POST chats/:id/files": {
       chat(); const name = path.basename(url.searchParams.get("name") || "file").slice(0, 150).replace(/[<>"]/g, "_"), buf = await read(q, 100e6);
       if (IMAGE.test(name)) { if (!immagineVera(buf)) throw new Http(422, tr`${name}: non è un'immagine leggibile (PNG, JPEG, WebP, GIF o BMP)`); const f = crypto.randomBytes(12).toString("hex") + path.extname(name).toLowerCase(); fs.writeFileSync(path.join(DIRS.files, f), buf); store.addDoc({ chat: id, name, kind: "img", text: "", path: f, tokens: 0, pages: 0 }); return send({ image: f, name }); }
-      let r; try { r = await extract(name, buf); } catch (e) { throw new Http(422, `${name}: ${(e as Error).message}`); }
-      const d = store.addDoc({ chat: id, name, kind: r.kind, text: r.text, path: "", tokens: 0, pages: r.pages }); return send({ id: d.id, name, pages: r.pages, chars: r.text.length });
+      const { r, foto } = await leggiAllegato(id, name, buf); if (foto) return send(foto);
+      const d = store.addDoc({ chat: id, name, kind: r.kind, text: r.text, path: "", tokens: 0, pages: r.pages }); return send({ id: d.id, name, pages: r.pages, chars: r.text.length, scansioni: r.scansioni, avviso: avvisoVuote(name, r.vuote) });
     }
+    // I documenti letti in altre chat. testo: ciò che si sta scrivendo, per proporre quello di cui parla.
+    case "GET docs": { const p = url.searchParams, senza = p.get("chat") || ""; if (!p.has("text")) return send(letti(p.get("q") || "", senza)); return send(await ricorda(p.get("text")!, senza) || {}); }
+    case "POST chats/:id/docs": { chat(); const d = riapri(id, String((await json()).doc || "")); if (!d) throw new Http(404, tr("Questo documento non c'è più: la sua chat è stata eliminata.")); return send(riaperto(d)); }
     // Un file del progetto nominato con @: entra come documento, con le stesse regole (intero se corto, altrimenti a brani).
     case "POST chats/:id/mention": {
-      const c = chat(), b = await json(); if (!c.workspace) throw new Http(400, tr("Questa chat non ha una cartella.")); let f; try { f = existing(c.workspace, String(b.path || "")); } catch (e) { throw new Http(404, (e as Error).message); } if (fs.statSync(f.full).size > 30e6) throw new Http(413, tr("file troppo grande"));
-      let r; try { r = await extract(path.basename(f.full), fs.readFileSync(f.full)); } catch (e) { throw new Http(422, `${f.rel}: ${(e as Error).message}`); }
-      const same = store.docs(id).find(d => d.name === f.rel && d.text === r.text); if (same) return send({ id: same.id, name: f.rel, pages: r.pages, chars: r.text.length }); return send({ id: store.addDoc({ chat: id, name: f.rel, kind: r.kind, text: r.text, path: "", tokens: 0, pages: r.pages }).id, name: f.rel, pages: r.pages, chars: r.text.length });
+      const c = chat(), b = await json(); let f; try { if (!c.workspace) throw new Error(tr("Questa chat non ha una cartella.")); f = existing(c.workspace, String(b.path || "")); } catch (e) {
+        // Non è nella cartella, o la cartella non c'è: può essere un documento letto in un'altra chat.
+        const n = String(b.path || "").toLowerCase(), l = n && letti("", "", 400).find(x => x.name.toLowerCase() === n), d = l && riapri(id, l.id); if (d) return send(riaperto(d)); throw new Http(404, (e as Error).message);
+      } if (fs.statSync(f.full).size > (/\.pdf$/i.test(f.full) ? 100e6 : 30e6)) throw new Http(413, tr("file troppo grande"));
+      const { r, foto } = await leggiAllegato(id, f.rel, fs.readFileSync(f.full)); if (foto) return send(foto);
+      const same = store.docs(id).find(d => d.name === f.rel && d.text === r.text); if (same) return send({ id: same.id, name: f.rel, pages: r.pages, chars: r.text.length }); return send({ id: store.addDoc({ chat: id, name: f.rel, kind: r.kind, text: r.text, path: f.full, tokens: 0, pages: r.pages }).id, name: f.rel, pages: r.pages, chars: r.text.length });
     }
+    // Che cosa c'è da dire a chi aspetta un allegato lento da leggere: file e scritta.
+    case "GET chats/:id/reading": return send(Object.fromEntries([...letture].filter(([k]) => k.startsWith(id + "\n")).map(([k, x]) => [k.slice(id.length + 1), x])));
     case "POST chats/:id/fork": { chat(); const b = await json(); return send(store.fork(id, Number(b.before) || Number.MAX_SAFE_INTEGER)); }
     case "GET chats/:id/export": {
       const c = chat(), quando = new Date(c.created).toLocaleString(locale()), out = [`# ${c.title}`, c.workspace ? tr`${quando}, ${c.model}, cartella ${c.workspace}` : `${quando}, ${c.model}`]; for (const r of [...store.rows(id), ...store.side(id, "lancio")].sort((a, b) => a.id - b.id)) { const m = metaOf(r); if (m.agente) out.push(tr`**Agente ${m.agente.nome}**` + `\n\n${r.content.trim()}`); else if (r.role === "user" && !m.auto && (r.content || m.docs?.length)) out.push(`## ${[r.content, ...(m.docs || []).map(d => tr`_Allegato: ${d.name}_`)].filter(Boolean).join("\n\n")}`); else if (r.role === "assistant" && r.content.trim()) out.push(r.content.trim()); else if (r.role === "tool") out.push(`> ${r.name} ${String(Object.values(m.args || {})[0] ?? "").replace(/\s+/g, " ").slice(0, 120)}${m.error ? tr(" (errore)") : ""}`); }
@@ -274,6 +299,7 @@ function start() {
   if (ready) return; ready = true; reapOrphan();
   // Dopo un aggiornamento il pacchetto può avere un motore più recente di quello installato.
   try { completaMotore(); } catch (e) { registra("motore del pacchetto: " + (e as Error).message); }
+  void sistema.preparaScansioni(path.join(DATA, "scansioni"));
   const bye = () => close().then(() => process.exit(0)); for (const x of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(x, bye); process.on("exit", () => engine.killNow());
 }
 const listen = (srv: http.Server, where: number | string) => new Promise<http.Server>((ok, no) => { srv.once("error", no); srv.listen(...(typeof where === "number" ? [where, "127.0.0.1"] : [where]) as [any], () => { srv.off("error", no); ok(srv); }); });

@@ -19,8 +19,9 @@ export interface Model {
 }
 /** MB della memoria del contesto, a 8 bit oltre 32768 o se kv8. ub: gli strati a finestra scorrevole tengono la finestra più un blocco di lettura. */
 export const kvMB = (w: Weights, ctx: number, ub = 4096, kv8 = false) => (w.kvPerToken * ctx / 2 ** 20 + w.kvFixed * (w.win ? (w.win + ub) / (w.win + 4096) : 1)) * (kv8 || ctx > 32768 ? 0.54 : 1);
-/** Peso in MB per gruppo di tensori: serve a dividere il modello tra VRAM, RAM e disco. win: token della finestra scorrevole, se c'è (kvFixed la conta con blocchi da 4096). bozza: il modello piccolo, quando il file non c'è ancora. */
-export interface Weights { experts: number; lazy: number; rest: number; kvPerToken: number; kvFixed: number; win?: number; head?: number; mtp?: number; emb?: number; ffn?: number[]; bozza?: number }
+/** Peso in MB per gruppo di tensori: serve a dividere il modello tra VRAM, RAM e disco. win: token della finestra scorrevole, se c'è (kvFixed la conta con blocchi da 4096). bozza: il modello piccolo, quando il file non c'è ancora.
+ *  otto: gli esperti che servono per 8 token, uno strato per ogni grandezza. Con meno posto il motore non li cerca più mentre la scheda calcola, e scrive a metà velocità (misurato con Nemotron). */
+export interface Weights { experts: number; lazy: number; rest: number; kvPerToken: number; kvFixed: number; win?: number; head?: number; mtp?: number; emb?: number; ffn?: number[]; bozza?: number; otto?: number }
 
 /** Legge solo i metadati di un GGUF (bastano i primi MB). Con "sizes" somma anche il peso dei tensori. */
 export function readGguf(file: string, sizes?: Map<string, number>): Record<string, any> {
@@ -82,7 +83,9 @@ export function weigh(m: Pick<Model, "path">): Weights {
   // Alcuni strati possono essere percorsi più volte (Inkling 2): ogni passata ha la sua memoria.
   const loop = (k: string) => Number(kv[`${a}.loop.${k}`]) || 0, times = (i: number) => i >= loop("start") && i < loop("end") ? Math.max(1, loop("count")) : 1;
   let grow = 0, fixed = 0; for (let i = 0; i < blocks; i++) { const slides = !!win && (Array.isArray(pat) ? !!at(pat, i) : (i + 1) % (Number(pat) > 1 ? Number(pat) : 6) !== 0), one = at(heads, i) * (slides ? avg(g("key_length_swa")) || dim : dim) * 4 * times(i); if (slides) fixed += one; else grow += one; }
-  const part = attn && blocks ? Math.min(1, attn / blocks) : 1; w.kvPerToken = grow * part; w.kvFixed = fixed * part * (win + 4096) / 2 ** 20; if (fixed) w.win = win; weighed.set(m.path, w); return w;
+  const part = attn && blocks ? Math.min(1, attn / blocks) : 1; w.kvPerToken = grow * part; w.kvFixed = fixed * part * (win + 4096) / 2 ** 20; if (fixed) w.win = win;
+  const max = (v: any) => Math.max(0, ...[v].flat().map(Number)), quanti = max(kv[a + ".expert_count"]), usati = max(kv[a + ".expert_used_count"]), strato = new Map<number, number>(); for (const [t, b] of sizes) if (/_exps\./.test(t)) strato.set(di(t), (strato.get(di(t)) || 0) + b);
+  if (quanti && usati) w.otto = [...new Set(strato.values())].reduce((s, b) => s + b / quanti * Math.min(quanti, 8 * usati + 1), 0) / 2 ** 20; weighed.set(m.path, w); return w;
 }
 
 const meta = new Map<string, Record<string, any>>();
