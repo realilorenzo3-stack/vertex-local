@@ -7,6 +7,9 @@ on:
       rilascio:
         description: "Da quale rilascio prendere Vertex-…-windows-setup.exe, per esempio v0.10.0"
         required: true
+      precedente:
+        description: "Versione da mettere prima, per provare l'aggiornamento, per esempio v0.10.0. Vuoto: si parte da zero"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -20,11 +23,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Installazione
         shell: pwsh
-        env: { GH_TOKEN: "${{ github.token }}", DA: "${{ inputs.rilascio }}" }
-        run: gh release download $env:DA -R $env:GITHUB_REPOSITORY -p '*-windows-setup.exe' -D "$env:RUNNER_TEMP\da"; Get-FileHash "$env:RUNNER_TEMP\da\*.exe" | Format-List
+        env: { GH_TOKEN: "${{ github.token }}", DA: "${{ inputs.rilascio }}", PRIMA: "${{ inputs.precedente }}" }
+        run: gh release download $env:DA -R $env:GITHUB_REPOSITORY -p '*-windows-setup.exe' -D "$env:RUNNER_TEMP\da"; if ($env:PRIMA) { gh release download $env:PRIMA -R $env:GITHUB_REPOSITORY -p '*-windows-setup.exe' -D "$env:RUNNER_TEMP\prima" }; Get-FileHash "$env:RUNNER_TEMP\da\*.exe" | Format-List
       - name: Si installa, si apre, si chiude, si toglie
         shell: powershell
-        run: pacchetto\prova-installazione.ps1 (Get-Item "$env:RUNNER_TEMP\da\*-setup.exe").FullName "$env:RUNNER_TEMP\foto"
+        run: pacchetto\prova-installazione.ps1 (Get-Item "$env:RUNNER_TEMP\da\*-setup.exe").FullName "$env:RUNNER_TEMP\foto" (Get-Item "$env:RUNNER_TEMP\prima\*-setup.exe" -ErrorAction SilentlyContinue).FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "foto-${{ matrix.windows }}", path: "${{ runner.temp }}/foto", retention-days: 5 }

@@ -1,6 +1,7 @@
-# Prova l'installazione su un computer pulito, senza Node: prova-installazione.ps1 INSTALLAZIONE CARTELLA_FOTO
+# Prova l'installazione su un computer pulito, senza Node: prova-installazione.ps1 INSTALLAZIONE CARTELLA_FOTO [INSTALLAZIONE_PRECEDENTE]
+# Con la terza, prima mette quella e ci crea una chat: poi quella nuova si installa sopra, come fa chi aggiorna.
 # Da non usare dove Vertex si usa davvero: apre e toglie quello installato.
-param([Parameter(Mandatory)][string]$setup, [Parameter(Mandatory)][string]$foto)
+param([Parameter(Mandatory)][string]$setup, [Parameter(Mandatory)][string]$foto, [string]$prima)
 $ErrorActionPreference = 'Stop'; if (Test-Path "$env:LOCALAPPDATA\Vertex") { throw 'Qui Vertex si usa gia: questa prova lo toglierebbe.' }
 $P = "$env:LOCALAPPDATA\Programs\Vertex"; $no = 0; New-Item -ItemType Directory -Force $foto | Out-Null; Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 function Esito($che, $bene, $nota = '') { if ($bene) { "ok  $che  $nota" } else { $script:no++; "NO  $che  $nota" } }
@@ -11,10 +12,19 @@ function Nostri { Get-Process node, Vertex, llama-server -ErrorAction SilentlyCo
 
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"; Esito 'qui Node non si trova' (-not (Get-Command node -ErrorAction SilentlyContinue))
 "    $((Get-CimInstance Win32_OperatingSystem).Caption), lingua $((Get-Culture).Name)"
+if ($prima) {
+$e = (Start-Process $prima '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru).ExitCode; $v = Start-Process "$P\Vertex.exe" -PassThru; [void](Aspetta 90 { Stato }); $vecchia = (Stato).version
+$chat = (Invoke-WebRequest 'http://127.0.0.1:47800/api/chats' -Method Post -Body '{}' -ContentType 'application/json' -Headers @{ 'x-vertex' = '1' } -UseBasicParsing).Content | ConvertFrom-Json
+Esito 'versione precedente installata, con una chat' ($e -eq 0 -and $vecchia -and $chat.id) "$vecchia"; Start-Sleep 4; [void]$v.CloseMainWindow(); [void](Aspetta 25 { $v.HasExited -and -not (Nostri) })
+}
 $t = [Diagnostics.Stopwatch]::StartNew(); $e = (Start-Process $setup '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru).ExitCode; Esito 'si installa' ($e -eq 0 -and (Test-Path "$P\Vertex.exe") -and (Test-Path "$P\programma\node\node.exe")) "esito $e, $([int]$t.Elapsed.TotalSeconds) s"
 Esito 'icona sul desktop e nel menu' ((Test-Path "$([Environment]::GetFolderPath('Desktop'))\Vertex.lnk") -and (Test-Path "$([Environment]::GetFolderPath('Programs'))\Vertex.lnk"))
 
 $v = Start-Process "$P\Vertex.exe" -PassThru; $s = Aspetta 90 { Stato }; $st = Stato; Esito 'si apre' ($st.app -eq 'vertex') "$s s, versione $($st.version), lingua $($st.lingua)"; Start-Sleep 6; Fotografa '1-finestra'
+if ($prima) {
+$c = (Invoke-WebRequest "http://127.0.0.1:47800/api/chats/$($chat.id)" -Headers @{ 'x-vertex' = '1' } -UseBasicParsing).Content | ConvertFrom-Json; Esito 'aggiornata, e la chat di prima si ritrova' ($st.version -ne $vecchia -and $c) "da $vecchia a $($st.version)"
+$m = @(Get-ChildItem "$P\programma\motore\pronto" -Directory | ForEach-Object Name); Esito 'resta solo il motore nuovo' ($m.Count -eq 1) ($m -join ', ')
+}
 Esito 'usa il Node suo' (@(Nostri | Where-Object Name -eq 'node').Count -eq 1); Esito 'la pagina sta nella sua finestra' ([bool](Get-Process msedgewebview2 -ErrorAction SilentlyContinue))
 [void]$v.CloseMainWindow(); Esito 'chiudendo la finestra si chiude tutto' ($null -ne (Aspetta 25 { $v.HasExited -and -not (Nostri) }))
 
