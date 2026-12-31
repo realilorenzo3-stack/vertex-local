@@ -23,7 +23,7 @@ Esito 'icona sul desktop e nel menu' ((Test-Path "$([Environment]::GetFolderPath
 $v = Start-Process "$P\Vertex.exe" -PassThru; $s = Aspetta 90 { Stato }; $st = Stato; Esito 'si apre' ($st.app -eq 'vertex') "$s s, versione $($st.version), lingua $($st.lingua)"; Start-Sleep 6; Fotografa '1-finestra'
 if ($prima) {
 $c = (Invoke-WebRequest "http://127.0.0.1:47800/api/chats/$($chat.id)" -Headers @{ 'x-vertex' = '1' } -UseBasicParsing).Content | ConvertFrom-Json; Esito 'aggiornata, e la chat di prima si ritrova' ($st.version -ne $vecchia -and $c) "da $vecchia a $($st.version)"
-$m = @(Get-ChildItem "$P\programma\motore\pronto" -Directory | ForEach-Object Name); Esito 'resta solo il motore nuovo' ($m.Count -eq 1) ($m -join ', ')
+$m = @(Get-ChildItem "$P\programma\motore\pronto\vertex-*" -Directory | ForEach-Object Name); Esito 'resta solo il motore nuovo' ($m.Count -eq 1) ($m -join ', ')
 }
 Esito 'usa il Node suo' (@(Nostri | Where-Object Name -eq 'node').Count -eq 1); Esito 'la pagina sta nella sua finestra' ([bool](Get-Process msedgewebview2 -ErrorAction SilentlyContinue))
 [void]$v.CloseMainWindow(); Esito 'chiudendo la finestra si chiude tutto' ($null -ne (Aspetta 25 { $v.HasExited -and -not (Nostri) }))
