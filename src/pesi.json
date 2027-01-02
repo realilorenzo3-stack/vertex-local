@@ -11,5 +11,6 @@
   "qwen4/Q4_K_XL": {"arch":"qwen4exp","moe":true,"engram":true,"sizeGB":36.6,"ctxTrain":1048576,"w":{"experts":20928,"lazy":10987,"rest":2995,"kvPerToken":22528,"kvFixed":0,"head":520,"mtp":566,"emb":515}},
   "inkling/Q4_K_XL": {"arch":"inkling2_loop","moe":true,"sizeGB":17.6,"ctxTrain":1048576,"w":{"experts":15066,"lazy":0,"rest":1736,"kvPerToken":32768,"kvFixed":800,"head":469,"mtp":0,"emb":469,"win":1024}},
   "gemma26/IQ2_M": {"arch":"gemma4","moe":true,"sizeGB":10,"ctxTrain":262144,"w":{"experts":7857,"lazy":0,"rest":1678,"kvPerToken":20480,"kvFixed":1000,"head":0,"mtp":0,"emb":484,"win":1024}},
+  "gemma26/Q2_K_XL": {"arch":"gemma4","moe":true,"sizeGB":10.5,"ctxTrain":262144,"w":{"experts":8326,"lazy":0,"rest":1717,"kvPerToken":20480,"kvFixed":1000,"head":0,"mtp":0,"emb":484,"win":1024}},
   "flash/Q4_K_XL": {"arch":"qwen4exp","moe":true,"engram":true,"sizeGB":111.4,"ctxTrain":262144,"w":{"experts":73450,"lazy":27466,"rest":5251,"kvPerToken":24576,"kvFixed":0,"head":651,"mtp":0,"emb":644}}
 }

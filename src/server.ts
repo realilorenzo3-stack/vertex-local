@@ -12,11 +12,12 @@ import { DATA, DIRS, impostazioniRotte, linguaDi, loadSettings, registra, saveSe
 import { findLlama, speeds } from "./engine.ts";
 import { conRitmo } from "./backends/llama.ts";
 import { aggiungiTutti, DaRinominare, togli } from "./aggiunti.ts";
-import { catalogoQui, giudizioPc, resoconto } from "./computer.ts";
+import { catalogoQui, giudizioPc, interaRiposo, resoconto } from "./computer.ts";
 import { cadute, dimenticaCadute, fermato } from "./backends/cadute.ts";
 import { reapOrphan } from "./backends/process.ts";
 import { lmsInstalled, startLms } from "./backends/remote.ts";
-import { nomeMotore } from "./backends/types.ts";
+import { memoriaFinita, nomeMotore } from "./backends/types.ts";
+import { controlla, esporta, salva } from "./elenco.ts";
 import { completaMotore, downloadModel, GUASTO, installEngine, jobList, jobs, mancanti, ORIGINE, repoFiles } from "./downloads.ts";
 import { listModels, nomeFile } from "./models.ts";
 import { catalogo, giudizioDi } from "./consigli.ts";
@@ -117,6 +118,8 @@ async function leggiAllegato(chat: string, name: string, buf: Buffer): Promise<{
 const HIDDEN = "••••";
 /** Le chiavi dei server non tornano mai all'interfaccia. */
 const nascosti = (o: Record<string, string> = {}) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v ? HIDDEN : ""]));
+/** La finestra dell'app per Mac non sa scaricare un file fatto nella pagina: al posto di Vertex mostrerebbe il suo testo. Lì lo salva il programma. */
+const finestraMuta = () => !!process.env.VERTEX_APP && sistema.unificata;
 const masked = () => { const s = loadSettings(); return { ...s, mcp: Object.fromEntries(Object.entries(s.mcp).map(([k, m]) => [k, { ...m, ...(m.env ? { env: nascosti(m.env) } : {}), ...(m.headers ? { headers: nascosti(m.headers) } : {}) }])), lmstudio: { ...s.lmstudio, key: s.lmstudio.key ? HIDDEN : "" }, servers: s.servers.map(x => ({ ...x, key: x.key ? HIDDEN : "" })) }; };
 
 async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, opts: { pipe?: boolean } = {}) {
@@ -125,7 +128,7 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
   const [, , a, id, sub] = url.pathname.split("/"), key = `${q.method} ${a}${id ? "/:id" : ""}${sub ? "/" + sub : ""}`;
   const chat = () => store.chat(id) || (() => { throw new Http(404, tr("chat inesistente")); })();
   switch (key) {
-    case "GET state": { const { pc, catalogo } = await catalogoQui(url.searchParams.has("fresh") ? 20 : 600), giu = cadute(), v = speeds(); return send({ app: "vertex", name: NOME, version: VERSION, lingua: lingua(), agents: agenti().length, squadra: squadra.alLavoro().length, engine: { state: engine.state, model: engine.model?.id || "", ctx: engine.ctx, insieme: engine.insieme(squadra.richiesti()), label: nomeMotore(engine.label || findLlama()?.label || "") }, models: await Promise.all((await allModels(url.searchParams.has("fresh"))).map(async m => { const { path: _p, mmproj: _m, bozza: _b, weights: _w, ...x } = m; return { ...x, adatto: giudizioDi(m) ?? await giudizioPc(m).catch(() => undefined), qui: v[m.id]?.write ? Math.round(v[m.id].write) : undefined, riserva: giu[m.id] && fermato(m.id, giu[m.id].motore) ? true : undefined }; })), assenti: loadSettings().modelFiles.filter(x => !fs.existsSync(x.path)).map(x => x.path), pc, ritmo: conRitmo(), calore: engine.state === "pronto" ? await sistema.calore() : 0, settings: masked(), avvisi: avvisi(), jobs: jobList(), catalog: catalogo, engineReady: !!findLlama() && !mancanti().length, guasto: mancanti().length ? GUASTO(mancanti()) : "", lmstudio: lmsInstalled() }); }
+    case "GET state": { const { pc, catalogo } = await catalogoQui(url.searchParams.has("fresh") ? 20 : 600), giu = cadute(), v = speeds(); return send({ app: "vertex", name: NOME, version: VERSION, lingua: lingua(), agents: agenti().length, squadra: squadra.alLavoro().length, engine: { state: engine.state, model: engine.model?.id || "", ctx: engine.ctx, insieme: engine.insieme(squadra.richiesti()), label: nomeMotore(engine.label || findLlama()?.label || "") }, models: await Promise.all((await allModels(url.searchParams.has("fresh"))).map(async m => { const { path: _p, mmproj: _m, bozza: _b, weights: _w, ...x } = m; return { ...x, adatto: giudizioDi(m, interaRiposo()) ?? await giudizioPc(m).catch(() => undefined), qui: v[m.id]?.write ? Math.round(v[m.id].write) : undefined, riserva: giu[m.id] && fermato(m.id, giu[m.id].motore) ? true : undefined }; })), assenti: loadSettings().modelFiles.filter(x => !fs.existsSync(x.path)).map(x => x.path), pc, ritmo: conRitmo(), calore: engine.state === "pronto" ? await sistema.calore() : 0, settings: masked(), avvisi: avvisi(), jobs: jobList(), catalog: catalogo, engineReady: !!findLlama() && !mancanti().length, guasto: mancanti().length ? GUASTO(mancanti()) : "", lmstudio: lmsInstalled() }); }
     // Copia Vertex e non la pagina: Safari lo vieta quando fra il clic e la copia passa del tempo.
     case "POST report": { const text = await resoconto(VERSION); await sistema.appunti(text); return send({ text }); }
     case "POST retry": { const b = await json(); dimenticaCadute(String(b.id || "")); return send({ ok: true }); }
@@ -137,6 +140,9 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     // Modelli e motore
     case "POST install": { if (mancanti().length) { if (squadra.alLavoro().length) throw new Http(409, conAgenti()); hush(); await engine.exclusive(() => engine.unload()); } const j = installEngine(); j.catch(() => {}); return send({ ok: true }); }
     case "POST download": { const b = await json(), c = catalogo().find(x => x.id === b.id); if (!c && !(typeof b.repo === "string" && Array.isArray(b.files) && b.files.length && b.files.every((f: any) => typeof f === "string"))) throw new Http(400, tr("modello non valido")); if (!findLlama()) installEngine().catch(() => {}); await downloadModel(c?.repo || b.repo, c?.files || b.files, c?.name || path.basename(b.files[0], ".gguf"), c?.bozza, c?.rev); return send({ jobs: jobList() }); }
+    // L'elenco dei modelli da portare su un altro computer. Nell'app per Mac la finestra non sa salvare un file: lo mette Vertex in Download.
+    case "POST export": { const { elenco, fuori } = esporta(), nome = `vertex-${tr("modelli")}-${elenco.creato}.json`, text = JSON.stringify(elenco, null, 2) + "\n"; return send({ nome, text, quanti: elenco.modelli.length, fuori, ...(finestraMuta() && elenco.modelli.length ? { salvato: salva(nome, text) } : {}) }); }
+    case "POST import": try { return send({ modelli: await controlla(await json()) }); } catch (e) { if (e instanceof Http) throw e; throw new Http(422, (e as Error).message); }
     case "POST cancel": { const b = await json(); jobs.get(b.id)?.ac.abort(); return send({ ok: true }); }
     // Diagnosi: il computer, e quanto va veloce davvero
     case "GET prova": return send({ prova: { ...prova, fase: tr(prova.fase) } });
@@ -236,7 +242,7 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
     case "POST chats/:id/fork": { chat(); const b = await json(); return send(store.fork(id, Number(b.before) || Number.MAX_SAFE_INTEGER)); }
     case "GET chats/:id/export": {
       const c = chat(), quando = new Date(c.created).toLocaleString(locale()), out = [`# ${c.title}`, c.workspace ? tr`${quando}, ${c.model}, cartella ${c.workspace}` : `${quando}, ${c.model}`]; for (const r of [...store.rows(id), ...store.side(id, "lancio")].sort((a, b) => a.id - b.id)) { const m = metaOf(r); if (m.agente) out.push(tr`**Agente ${m.agente.nome}**` + `\n\n${r.content.trim()}`); else if (r.role === "user" && !m.auto && (r.content || m.docs?.length)) out.push(`## ${[r.content, ...(m.docs || []).map(d => tr`_Allegato: ${d.name}_`)].filter(Boolean).join("\n\n")}`); else if (r.role === "assistant" && r.content.trim()) out.push(r.content.trim()); else if (r.role === "tool") out.push(`> ${r.name} ${String(Object.values(m.args || {})[0] ?? "").replace(/\s+/g, " ").slice(0, 120)}${m.error ? tr(" (errore)") : ""}`); }
-      return send({ name: c.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").trim().slice(0, 80) + ".md", text: out.join("\n\n") + "\n" });
+      const name = c.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "").trim().slice(0, 80) + ".md", text = out.join("\n\n") + "\n"; return send({ name, text, ...(url.searchParams.has("salva") && finestraMuta() ? { salvato: salva(name, text) } : {}) });
     }
     // Che cosa è cambiato nei file da un messaggio in poi, o in tutta la chat. "state" è un valore: chi lo mostra lo traduce.
     case "GET chats/:id/diff": {
@@ -260,6 +266,11 @@ async function api(q: http.IncomingMessage, s: http.ServerResponse, url: URL, op
   throw new Http(404, tr("non trovato"));
 }
 
+/** Il testo di una richiesta di un altro programma, senza le immagini, e quanti token servono oltre a quello: con la finestra automatica dicono quanto dev'essere ampia. */
+export function pesoFuori(b: any): { testo: string; altro: number } {
+  let foto = 0; const testo = JSON.stringify([b?.messages || [], b?.tools || []], (_k, v) => typeof v === "string" && v.startsWith("data:") ? (foto++, "") : v);
+  return { testo, altro: foto * 1000 + Math.min(Number(b?.max_completion_tokens ?? b?.max_tokens) || 2000, 8000) };
+}
 /**
  * API compatibile OpenAI, se l'utente la attiva: altri programmi del PC possono usare il modello già in memoria.
  * Una richiesta alla volta, in coda con le chat. La memoria della chat aperta si salva prima.
@@ -270,8 +281,11 @@ async function openai(q: http.IncomingMessage, s: http.ServerResponse, url: URL)
   if (q.method !== "POST" || url.pathname !== "/v1/chat/completions") throw new Http(404, tr("non trovato")); let b: any; try { b = JSON.parse((await read(q, 50e6)).toString("utf8")); } catch (e) { if (e instanceof Http) throw e; throw new Http(400, tr("JSON non valido")); }
   const m = await modelFor(listModels().some(x => x.id === b.model) ? b.model : loadSettings().model), ac = new AbortController(); s.on("close", () => { if (!s.writableEnded) ac.abort(); }); hush();
   await engine.exclusive(async () => {
-    ac.signal.throwIfAborted(); await engine.ensure(m, loadSettings().ctx, JSON.stringify(b.messages || []).includes('"image_url"'), ac.signal); await engine.switchTo("esterno"); const r = await engine.b!.chat({ ...b, ...(engine.b!.modelName ? { model: engine.b!.modelName } : {}), cache_prompt: true, ...(engine.b!.caps.slots && engine.posti > 1 ? { id_slot: 0 } : {}) }, ac.signal); s.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" });
-    try { for await (const c of r.body as any) if (!s.write(c)) await new Promise<void>(k => { s.once("drain", k); s.once("close", k); }); } finally { engine.detach(); } s.end();
+    ac.signal.throwIfAborted(); const finestra = loadSettings().ctx, vista = JSON.stringify(b.messages || []).includes('"image_url"'), { testo, altro } = pesoFuori(b), n = engine.state === "pronto" && engine.model?.id === m.id ? await engine.count(testo) : Math.ceil(testo.length / 3); engine.riprendiEsterno();
+    // Se il modello va aperto o allargato si prende metà in più: questi programmi rimandano ogni volta una conversazione più lunga.
+    await engine.ensure(m, finestra, vista, ac.signal, 0, engine.pronto(m, finestra, vista, 0, n + altro) ? n + altro : Math.ceil(n * 1.5) + altro); await engine.switchTo("esterno"); const chiedi = () => engine.b!.chat({ ...b, ...(engine.b!.modelName ? { model: engine.b!.modelName } : {}), cache_prompt: true, ...(engine.b!.caps.slots && engine.posti > 1 ? { id_slot: 0 } : {}) }, ac.signal); let r = await chiedi();
+    if (r.status === 500) { const t = await r.text(); r = memoriaFinita(t) && await engine.riapri(false, true, ac.signal) ? await chiedi() : new Response(t, r); } s.writeHead(r.status, { "content-type": r.headers.get("content-type") || "application/json", "cache-control": "no-store" });
+    try { for await (const c of r.body as any) if (!s.write(c)) await new Promise<void>(k => { s.once("drain", k); s.once("close", k); }); } finally { engine.detach(n); } s.end();
   }).catch(e => { if (!ac.signal.aborted) throw e; });
 }
 

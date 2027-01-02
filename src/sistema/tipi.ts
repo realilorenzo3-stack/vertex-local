@@ -3,6 +3,8 @@ import type { Foglio, Richiesta } from "./ocr.ts";
 export interface Scheda {
   nome: string;
   totale: number; libera: number;                   // MB. Su Mac: la parte della memoria che la scheda può usare
+  intera?: number;                                  // MB per un modello che ci sta tutto, se si possono sapere: di più, perché allora il disco non serve. Solo sui Mac da 16 GB in su
+  bozze?: boolean;                                  // sa leggere i pesi una volta sola per più parole insieme: solo così le bozze convengono. Per ora i Mac da M3 in poi
   driver?: string;
   calcolo?: number;                                 // generazione delle schede NVIDIA: 7.5 = GTX 16 e RTX 20, 12 = RTX 50
   env?: Record<string, string>;                     // con più schede: quale deve usare il motore
@@ -37,10 +39,13 @@ export interface Sistema {
   appunti(testo: string): Promise<void>;            // copia negli appunti
   apri(url: string): void;                          // apre il browser
   estrai(file: string, dove: string): boolean;
-  scheda(): Promise<Scheda | undefined>;            // la scheda da usare, undefined se non ce n'è una adatta al motore
+  scheda(nostri?: number): Promise<Scheda | undefined>; // la scheda da usare, undefined se non ce n'è una adatta al motore. nostri: MB del modello aperto, da contare come liberi (solo dove la memoria è unica)
+  graficaPiena(margine?: number): Promise<boolean>; // dove la memoria è unica: quella grafica è al limite, o a meno di tanti MB? Oltre, la scheda rallenta e poi i calcoli falliscono
   ostacoli(s?: Scheda): string[];                   // perché qui il motore di Vertex, o i modelli, non possono girare
   scambio(): Promise<number>;                       // MB scritti nella memoria di scambio da quando è acceso, 0 se non si sa
+  rientri(): Promise<number>;                       // MB ripresi da lì: se sono tanti e di continuo, i programmi aperti non ci stanno più
   sveglio(): () => void;                            // il computer non va in stop finché non si chiama la funzione restituita
   capienza: number | undefined;                     // MB che di solito restano al motore dove la memoria è unica: serve a dire in anticipo che cosa ci sta
+  bozze: boolean;                                   // la scheda ha i calcoli che rendono convenienti le bozze dei modelli a esperti: vale la pena di scaricare anche il modello piccolo che le propone. Lo stesso di scheda.bozze, senza chiedere la scheda
   calore(): Promise<number>;                        // quanto il sistema sta frenando per il caldo: 0 niente, 1 poco, 2 molto, 3 o più al limite
 }

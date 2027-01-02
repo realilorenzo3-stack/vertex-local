@@ -1,5 +1,5 @@
 import { TMP, WIN } from "./setup.ts"; import fs from "node:fs"; import path from "node:path"; import test from "node:test"; import assert from "node:assert/strict"; import { spawn, spawnSync } from "node:child_process";
-const { windows } = await import("../src/sistema/windows.ts"), { macos, memoriaMac } = await import("../src/sistema/macos.ts"), { sistema } = await import("../src/sistema/index.ts");
+const { windows } = await import("../src/sistema/windows.ts"), { graficaMac, interaMac, macos, memoriaMac, nonaMac, senzaMac } = await import("../src/sistema/macos.ts"), { sistema } = await import("../src/sistema/index.ts");
 const vm = (libere: number, inattive: number) => `Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                    ${libere}.\nPages active:                 150000.\nPages inactive:               ${inattive}.\nPages speculative:              0.\nPages wired down:             90000.\nPages purgeable:                 0.\n`;
 test("i due sistemi offrono le stesse cose", () => { assert.deepEqual(Object.keys(windows).sort(), Object.keys(macos).sort()); for (const s of [windows, macos]) for (const [f, sha] of s.motore.files) { assert.match(f, /b13718|cudart/); assert.match(sha, /^[0-9a-f]{64}$/); } });
 test("memoria della scheda su Mac", () => {
@@ -7,6 +7,15 @@ test("memoria della scheda su Mac", () => {
   assert.equal(memoriaMac(8192, 0, vm(5000, 60000)), 4096);            // occupato: mai sotto la metà
   assert.equal(memoriaMac(8192, 6500, vm(400000, 100000)), 6500);      // limite alzato dall'utente
   assert.equal(memoriaMac(65536, 0, vm(4000000, 0)), 49152);           // Mac grande: tre quarti
+  // Un M4 da 16 GB: Metal concede 12.124 MB, gli altri programmi ne usano 166.
+  const m4 = (libere: number, anonime: number, compresse: number) => vm(libere, 0) + `Anonymous pages:            ${anonime}.\nPages stored in compressor:            ${compresse}.\n`; assert.equal(interaMac(16384, 12124, 166, m4(190000, 117000, 0)), 11858); assert.equal(interaMac(16384, 12124, 3000, m4(190000, 117000, 0)), 9024);
+  assert.ok(interaMac(16384, 12124, 250, m4(7000, 280000, 60000)) >= 11583, "Safari con sette schede: Qwen4 con le bozze ci sta ancora"); assert.equal(interaMac(16384, 12124, 250, m4(7000, 400000, 53000)), 11546); // misurato con 7 GB di programmi aperti: 44 token/s
+  assert.equal(interaMac(16384, 12124, 250, m4(7000, 700000, 100000)), 9377); // con 12 GB di programmi no
+  assert.equal(interaMac(16384, 12124, 0, vm(20000, 60000)), 8192); // se vm_stat non lo dice: come per gli altri piani, mai sotto la metà
+  // Con il nostro modello aperto: la memoria che si avrebbe chiudendolo.
+  assert.equal(senzaMac(vm(1000, 0), 1024), vm(1000 + 65536, 0).replace("90000", "24464")); assert.match(senzaMac(vm(1000, 0), 9999), /wired down:\s+0\./);
+  assert.equal(graficaMac('"PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=900000000,"In use system memory"=174325760}'), 167); assert.equal(graficaMac(""), 0);
+  assert.deepEqual(["Apple M1", "Apple M2 Pro", "Apple M3", "Apple M4 Max", "Apple M10", "Apple A16 Bionic", "Apple A18 Pro", "Intel(R) Core(TM) i7", ""].map(nonaMac), [false, false, true, true, true, false, true, false, false]);
 });
 test("mentre lavora il Mac non si addormenta, e dopo può farlo", { skip: process.platform !== "darwin" }, async () => {
   const quanti = () => (spawnSync("pgrep", ["-f", `caffeinate -i -w ${process.pid}`], { encoding: "utf8" }).stdout.match(/\d+/g) || []).length, aspetta = async (n: number) => { for (let i = 0; i < 40 && quanti() !== n; i++) await new Promise(r => setTimeout(r, 50)); return quanti(); };

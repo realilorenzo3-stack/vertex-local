@@ -15,18 +15,20 @@ export const BUILD = { v: "b13718", files: sistema.motore.files };
 
 // Due autori possono pubblicare un repository con lo stesso nome: il primo che si scarica prende la cartella, l'altro una con il proprio nome accanto. Altrimenti i file dell'uno passerebbero per quelli dell'altro.
 export const ORIGINE = "origine.txt";
-const origine = (d: string) => { try { return fs.readFileSync(path.join(d, ORIGINE), "utf8").trim() || undefined; } catch { return undefined; } };
+export const origine = (d: string) => { try { return fs.readFileSync(path.join(d, ORIGINE), "utf8").trim() || undefined; } catch { return undefined; } };
 /** Fino alla 0.8.2 le cartelle non dicevano di chi erano. Se ci sono già dei modelli, sono del catalogo o di qualcuno che non si sa: chi arriva adesso non ci mette i suoi. */
-const senzaNome = (d: string) => { try { if (!fs.readdirSync(d).some(x => /\.gguf$/i.test(x))) return undefined; } catch { return undefined; } return catalogo().find(c => c.repo.split("/")[1].replace(/-GGUF$/i, "") === path.basename(d))?.repo || "?"; };
+export const senzaNome = (d: string) => { try { if (!fs.readdirSync(d).some(x => /\.gguf$/i.test(x))) return undefined; } catch { return undefined; } return catalogo().find(c => c.repo.split("/")[1].replace(/-GGUF$/i, "") === path.basename(d))?.repo || "?"; };
 export const cartellaDi = (repo: string) => { const [autore, nome] = repo.split("/"), d = path.join(DIRS.models, nome.replace(/-GGUF$/i, "")), di = origine(d) ?? senzaNome(d); return di && di !== repo ? `${d} (${autore})` : d; };
 /** I DFlash si riconoscono dal nome; gli altri sono modelli normali, e senza una cartella a parte finirebbero nell'elenco. */
 const bozzaAt = (repo: string, b: Bozza) => path.join(cartellaDi(repo), /dflash/i.test(b.file) ? "" : "bozze", path.basename(b.file));
-/** Stato dei modelli da mostrare: pronti (anche se li ha scaricati un altro programma, ma non se è il file omonimo di un altro autore), incompleti o da scaricare. "presi": GB già sul disco di un download a metà. */
+/** Stato dei modelli da mostrare: pronti (anche se li ha scaricati un altro programma, ma non se è il file omonimo di un altro autore), incompleti o da scaricare. "manca": c'è tutto tranne il modello piccolo che propone le parole, quindi funziona ma va più piano. "presi": GB già sul disco di un download a metà. */
 export function catalogState(have: { path: string }[], nostro = true, gb = MEMORIA) {
   return catalogo(gb, nostro).map(c => { const f = path.basename(c.files[0]), uguali = have.filter(m => path.basename(m.path) === f && [undefined, c.repo].includes(origine(path.dirname(m.path)))), at = uguali.find(m => path.dirname(m.path) === cartellaDi(c.repo)) || uguali[0], miss = at && path.dirname(at.path) === cartellaDi(c.repo) ? [...c.files.map(x => path.join(cartellaDi(c.repo), path.basename(x))), ...(c.bozza ? [bozzaAt(c.repo, c.bozza)] : [])].filter(x => !fs.existsSync(x)) : []; const peso = (f: string) => { for (const p of [f, f + ".part"]) try { return fs.statSync(p).size; } catch {} return 0; };
-    return { ...c, state: !at ? "assente" : miss.length ? "incompleto" : "pronto", presi: at && !miss.length ? c.gb : c.files.reduce((s, x) => s + peso(path.join(cartellaDi(c.repo), path.basename(x))), 0) / 1e9 }; });
+    const nostri = [...c.files.map(x => path.join(cartellaDi(c.repo), path.basename(x))), ...(c.bozza ? [bozzaAt(c.repo, c.bozza)] : [])];
+    return { ...c, state: !at ? "assente" : miss.length ? "incompleto" : "pronto", ...(c.bozza && miss.length === 1 && miss[0] === nostri.at(-1) ? { manca: "bozze" as const } : {}), presi: at && !miss.length ? c.gb : nostri.reduce((s, x) => s + peso(x), 0) / 1e9 }; });
 }
-export interface Job { id: string; name: string; done: number; total: number; state: "scarico" | "verifico" | "fatto" | "errore" | "fermo"; error?: string }
+/** repo e files: per riprendere un download fermo che non è nel catalogo. */
+export interface Job { id: string; name: string; done: number; total: number; state: "scarico" | "verifico" | "fatto" | "errore" | "fermo"; error?: string; repo?: string; files?: string[] }
 export const jobs = new Map<string, Job & { ac: AbortController }>();
 export const jobList = (): Job[] => [...jobs.values()].map(({ ac: _a, ...j }) => j);
 
@@ -80,8 +82,10 @@ export async function downloadModel(repo: string, files: string[], name: string,
   };
   const list = [...await pick(repo, files, f => path.join(cartellaDi(repo), path.basename(f)), rev), ...(bozza ? await pick(bozza.repo, [bozza.file], () => bozzaAt(repo, bozza), bozza.rev) : [])];
   const total = list.reduce((s, f) => s + f.size, 0), free = fs.statfsSync(DIRS.data), have = list.reduce((s, f) => { for (const p of [f.dest, f.dest + ".part"]) if (fs.existsSync(p)) return s + fs.statSync(p).size; return s; }, 0);
-  if (free.bavail * free.bsize < total - have + 5e9) throw new Error(tr`spazio su disco insufficiente: servono ${((total - have) / 1e9).toFixed(0)} GB più un margine di 5`);
-  const job = { id, name, done: 0, total, state: "scarico" as Job["state"], ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
+  // Gli altri download in corso occuperanno ancora posto: senza contarli, più modelli insieme riempirebbero il disco.
+  const altri = [...jobs.values()].filter(j => j.state === "scarico").reduce((s, j) => s + Math.max(0, j.total - j.done), 0);
+  if (free.bavail * free.bsize < total - have + altri + 5e9) throw new Error(tr`spazio su disco insufficiente: servono ${((total - have + altri) / 1e9).toFixed(0)} GB più un margine di 5`);
+  const job = { id, name, done: 0, total, state: "scarico" as Job["state"], repo, files, ac: new AbortController() } as Job & { ac: AbortController }; jobs.set(id, job);
   fs.mkdirSync(cartellaDi(repo), { recursive: true }); if (!fs.existsSync(path.join(cartellaDi(repo), ORIGINE))) fs.writeFileSync(path.join(cartellaDi(repo), ORIGINE), repo);
   const riposa = sistema.sveglio(); (async () => {
     try { for (const f of list) { job.state = "scarico"; await fetchFile(`https://huggingface.co/${f.repo}/resolve/${f.rev}/${f.path.split("/").map(encodeURIComponent).join("/")}`, f.dest, f.sha, n => { job.done += n; }, job.ac.signal, () => { job.state = "verifico"; }); } job.state = "fatto"; }

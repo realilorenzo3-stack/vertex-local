@@ -25,6 +25,10 @@ test("lingua di prova: le frasi passano dalla traduzione, i valori interni no", 
   const { j } = await chiedi("GET", "state"); for (const c of j.catalog) { assert.match(c.note, /^⟦.+⟧$/); if (c.qui.perche) assert.match(c.qui.perche, /^⟦/); assert.match(c.qui.esito, /^(si|lento|no)$/); assert.match(c.state, /^(pronto|assente|incompleto)$/); } for (const x of [...j.pc.ostacoli, ...j.pc.avvisi]) assert.match(x, /^⟦/);
   assert.equal(j.engine.state, "spento"); assert.equal(j.settings.effort, "minimo"); assert.equal(j.settings.tema, "chiaro"); assert.equal((await chiedi("GET", "chats/niente")).j.error.at(0), "⟦"); assert.deepEqual((await chiedi("GET", "prova")).j.prova, { stato: "ferma", fase: "", testo: "" });
 }));
+test("i nomi dei modelli del catalogo, per ogni memoria, non hanno parole italiane in inglese", async () => {
+  const { catalogo } = await import("../src/consigli.ts"), nomi = (gb: number) => catalogo(gb, true, true).map(m => m.name);
+  assert.ok(nomi(16).includes("Gemma 4 26B A4B leggero")); await in_("en", () => { assert.ok(nomi(16).includes("Gemma 4 26B A4B light")); for (const gb of [8, 16, 24, 32, 48, 64, 128]) assert.deepEqual(nomi(gb).filter(n => ITALIANO.test(n) || /legger/.test(n)), []); });
+});
 test("il nome del motore si traduce solo quando si mostra", async () => {
   const { nomeMotore } = await import("../src/backends/types.ts"), K = await import("../src/backends/cadute.ts"); assert.equal(nomeMotore("motore vertex 9"), "motore vertex 9");
   await in_("en", () => { assert.equal(nomeMotore("motore vertex 9"), "vertex engine 9"); for (const x of ["llama.cpp b13718", "LM Studio", "", "motore vertex"]) assert.equal(nomeMotore(x), x); });

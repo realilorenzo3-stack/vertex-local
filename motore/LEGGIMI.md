@@ -8,4 +8,4 @@
 
 Dove il motore nostro non c'è, o non riesce ad aprire un modello, Vertex usa llama.cpp ufficiale, che si installa da solo.
 
-Le due modifiche (`vertex.patch`) contengono parti di [llama.cpp](https://github.com/ggml-org/llama.cpp), con licenza MIT: la sua nota è in [LICENSE-llama.cpp.txt](LICENSE-llama.cpp.txt). Le operazioni per i pesi ternari vengono dalla proposta [#29676](https://github.com/ggml-org/llama.cpp/pull/29676) di bri-prism (PrismML) allo stesso progetto.
+Le due modifiche (`vertex.patch`) contengono parti di [llama.cpp](https://github.com/ggml-org/llama.cpp), con licenza MIT: la sua nota è in [LICENSE-llama.cpp.txt](LICENSE-llama.cpp.txt). Le operazioni per i pesi ternari vengono dalla proposta [#29676](https://github.com/ggml-org/llama.cpp/pull/29676) di bri-prism (PrismML) allo stesso progetto. Quelle per Mac derivano dal ramo pubblico di [PrismML](https://github.com/PrismML-Eng/llama.cpp), anche quello MIT.

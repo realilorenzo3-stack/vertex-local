@@ -51,3 +51,10 @@ test("la finestra molto ampia resta aperta per qualche minuto: un saluto in un'a
   e.b = { alive: () => true, ctx: 196608, base: 98304, caps: {}, perServire: () => 196608, kill() {}, stop: async () => {} }; e.model = m; e.state = "pronto"; e.wantedCtx = 0; e.usata = Date.now();
   const ciao = () => e.pronto(m, 0, false, 0, 500), lungo = () => e.pronto(m, 0, false, 0, 150000); assert.ok(lungo() && ciao()); t.mock.timers.tick(4 * 60e3); assert.ok(ciao() && lungo()); t.mock.timers.tick(4 * 60e3); assert.ok(ciao(), "usata quattro minuti fa"); t.mock.timers.tick(2 * 60e3); assert.ok(!ciao(), "torna a quella normale"); assert.ok(lungo());
 });
+test("con le bozze la finestra comincia stretta, si allarga quando la chat la riempie e dopo un po' torna stretta", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 }); const { Engine } = await import("../src/engine.ts"), { perChat } = await import("../src/agent.ts"), e: any = new Engine(), m: any = { id: "m", engine: "llama", ctxTrain: 1048576 };
+  const b = (ctx: number, x: object = {}) => ({ alive: () => true, ctx, base: 16384, caps: {}, perServire: (n: number) => n > 20480 ? 32768 : n > 12288 ? 24576 : 16384, kill() {}, stop: async () => {}, ...x }), va = (n: number) => e.pronto(m, 0, false, 0, perChat(n));
+  e.b = b(16384, { ampia: 32768 }); e.model = m; e.state = "pronto"; e.wantedCtx = 0; e.totale = 16384; e.usata = Date.now(); assert.equal(e.ampia, 32768); assert.ok(va(3000) && va(9800)); assert.ok(!va(10000), "la chat è piena per otto decimi: si passa alla finestra dopo");
+  e.b = b(24576, { ampia: 32768 }); assert.ok(va(16000)); assert.ok(!va(17000)); t.mock.timers.tick(60 * 60e3); assert.ok(va(100), "le bozze ci sono ancora: niente da guadagnare a tornare indietro");
+  e.b = b(32768, { persa: true }); e.usata = Date.now(); assert.ok(va(25000) && va(400000), "oltre la più ampia si riassume, non si ricarica"); t.mock.timers.tick(40e3); assert.ok(va(100)); t.mock.timers.tick(30e3); assert.ok(!va(100), "senza bozze e con una chat corta si torna indietro"); assert.ok(va(20000));
+});

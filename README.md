@@ -4,7 +4,7 @@ An AI agent and chat for the computer you already have. Vertex runs large open m
 
 ![Vertex fixing a failing test with Qwen4 35B](immagini/agent.webp)
 
-**1.0.1 fixes the first stable version.** It reads scanned PDFs, keeps long documents whole, and runs every model on its own engine. It has been used at length on one PC and one Mac. If yours is different, [tell us](https://github.com/realilorenzo3-stack/vertex-local/issues) how it goes: that is how we find out where it breaks.
+**1.0.2 makes Macs with 16 GB fast, also in long chats.** Qwen4 35B writes at 61 tokens per second on a Mac mini M4. Vertex has been used at length on one PC and two Macs. If yours is different, [tell us](https://github.com/realilorenzo3-stack/vertex-local/issues) how it goes: that is how we find out where it breaks.
 
 The interface, in the browser and in the terminal, is in English and Italian. It follows the language of your computer, and you can change it in **Settings**. The models answer in the language you write in.
 
@@ -14,13 +14,13 @@ The interface, in the browser and in the terminal, is in English and Italian. It
 
 | | Windows | macOS |
 |---|---|---|
-| File | [Vertex-1.0.1-windows-setup.exe](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-windows-setup.exe) | [Vertex-1.0.1-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-mac.dmg) |
+| File | [Vertex-1.0.2-windows-setup.exe](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.2/Vertex-1.0.2-windows-setup.exe) | [Vertex-1.0.2-mac.dmg](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.2/Vertex-1.0.2-mac.dmg) |
 | System | Windows 10 or 11, 64 bit | macOS 14.5 or later |
 | Hardware | NVIDIA GTX 16 or RTX with 6 GB or more, driver 580 or later | Apple silicon, M1 or later |
 | Memory | 16 GB of RAM | 8 GB, more is better |
 | Disk | 3 GB for the engine, plus 7 to 24 GB for a model | 7 to 24 GB for a model |
 
-Everything the program needs is inside, Node included. Don't take the files called "Source code": they are for developers, and don't contain the Vertex engine. Prefer not to install anything? Take [Vertex-1.0.1-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.1/Vertex-1.0.1-windows.zip), extract it and open `vertex.cmd`.
+Everything the program needs is inside, Node included. Don't take the files called "Source code": they are for developers, and don't contain the Vertex engine. Prefer not to install anything? Take [Vertex-1.0.2-windows.zip](https://github.com/realilorenzo3-stack/vertex-local/releases/download/v1.0.2/Vertex-1.0.2-windows.zip), extract it and open `vertex.cmd`.
 
 AMD and Intel graphics and Intel Macs are not supported yet. The SHA-256 of each file is on the [release page](https://github.com/realilorenzo3-stack/vertex-local/releases).
 
@@ -44,16 +44,34 @@ Closing the window closes Vertex and frees the memory. If your Windows doesn't h
 With 8 GB, close other programs first, above all the browser.
 
 ## What to expect
-Tokens per second while writing. PC: GeForce RTX 5060 with 8 GB, 16 GB of RAM. Mac: MacBook Air M2 with 8 GB.
+Tokens per second while writing. PC: GeForce RTX 5060 with 8 GB, 16 GB of RAM. Macs: MacBook Air M2 with 8 GB and Mac mini M4 with 16 GB.
 
-| Model | Download on PC | PC | Mac |
-|---|---|---|---|
-| Qwen4 35B A3B | 24.3 GB | 47–78 | 11–15 |
-| Gemma 4 26B A4B | 15.4 GB | 47–90 | 10.9 |
-| Inkling 2 Mini | 9.8 GB | 56–70 | 7.5 |
-| Ternary Bonsai 2.5 27B | 6.9 GB | 54–110 | not available |
+| Model | Download on PC | PC | Mac, 8 GB | Mac, 16 GB |
+|---|---|---|---|---|
+| Qwen4 35B A3B | 24.3 GB | 47–78 | 11–15 | 46–78 |
+| Gemma 4 26B A4B | 15.4 GB | 47–90 | 10.9 | 21–22, light version 40–57 |
+| Inkling 2 Mini | 9.8 GB | 56–70 | 7.5 | 30–53 |
+| Gemma 4 12B | 7.2 GB | 26–33 | – | 22–53 |
+| Ternary Bonsai 2.5 27B | 6.9 GB | 54–110 | not available | 17–19 |
 
-Against llama.cpp b13718 with the same files, on that PC, Vertex writes about 1.3 times faster with Qwen4 35B and twice as fast with Inkling 2 Mini. It reads 2.2 and 1.9 times faster. The weights are the same files, untouched.
+The speeds in the last column need an M3 chip or newer. M1 and M2 skip the drafting step behind them, and we have not measured them with 16 GB. With Safari open on seven tabs Qwen4 averages 54 instead of about 60. Programs that hold graphics memory themselves slow it down more, to between 16 and 42.
+
+### Against other engines
+On the Mac mini M4 with 16 GB, same files and same questions, half code and half prose. Tokens per second while writing, in a new chat and with 20,000 tokens already in it.
+
+| | Qwen4 35B | Gemma 4 26B, light | Inkling 2 Mini | Gemma 4 12B |
+|---|---|---|---|---|
+| **Vertex** | **61** / **45** | **50** / **39** | **42** / **32** | **34** / **27** |
+| PolyStrata 0.2.20-poly.20 | 39 / 28 | 22 / 11 | 25 / 17 | doesn't run it |
+| llama.cpp b13718, tuned | 37 / 34 | 36 / 25 | 20 / 14 | 30 / 18 |
+| LM Studio, runtime 2.91.0 | 21 / 14 | 30 / 17 | 7 / 3 | 13 / 11 |
+| Strata 0.2.49 | 22 / 21 | doesn't run it | runs out of memory | doesn't run it |
+
+Reading is a different story. PolyStrata reads 20,000 tokens with Qwen4 at 402 per second and Strata at 283, against our 273. With the other models Vertex reads fastest: 287, 189 and 116. PolyStrata also needs 7 GB of memory with Qwen4, where Vertex takes almost 12. llama.cpp has the fastest settings we found, the others run as they come.
+
+**Against pi**, a coding agent, using the same model (Qwen4 35B) and our engine for both. Ten coding tasks, done twice on the same Mac mini: Vertex completed 20 of 20 in 310 seconds per round, pi 18 of 20 in 436. Vertex kept 29% less in the window. On the PC, where reading is faster, both completed 20 of 20 in about the same time.
+
+On the PC, against llama.cpp b13718 with the same files, Vertex writes about 1.3 times faster with Qwen4 35B and twice as fast with Inkling 2 Mini. It reads 2.2 and 1.9 times faster. The weights are the same files, untouched.
 
 **Every model runs on the Vertex engine**, including one released yesterday. The ones above have settings we measured. For the others, Vertex asks its engine how much memory they need and works the settings out the first time, so they may run a little below their best. A brand-new architecture needs an engine update first, as with anything built on llama.cpp. The official llama.cpp is only a spare: it steps in when our engine can't open a model, and Vertex tells you.
 

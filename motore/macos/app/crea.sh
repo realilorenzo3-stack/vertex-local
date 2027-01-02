@@ -47,7 +47,7 @@ cat > "$A/Contents/Info.plist" <<X
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$V</string>
   <key>CFBundleVersion</key><string>$V</string>
-  <key>CFBundleDevelopmentRegion</key><string>it</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>LSMinimumSystemVersion</key><string>14.5</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -59,12 +59,15 @@ cat > "$A/Contents/Info.plist" <<X
   <key>NSRemovableVolumesUsageDescription</key><string>Per lavorare sui file della cartella che scegli.</string>
 </dict></plist>
 X
+# Le domande di macOS sui permessi, nelle due lingue. Con queste cartelle anche le voci che il sistema aggiunge ai menu seguono la lingua del Mac.
+lingue() { mkdir -p "$R/$1.lproj"; for k in Desktop Documents Downloads; do echo "NS${k}FolderUsageDescription = \"$2\";"; done > "$R/$1.lproj/InfoPlist.strings"; echo "NSRemovableVolumesUsageDescription = \"$2\";" >> "$R/$1.lproj/InfoPlist.strings"; }
+lingue it "Per lavorare sui file della cartella che scegli."; lingue en "To work on the files of the folder you choose."
 # Firma: prima ogni programma e libreria, poi l'app intera.
 F="${FIRMA:--}"; OPZ=(--force -s "$F"); [ "$F" = - ] || OPZ+=(--timestamp -o runtime); [ "${INDURITA:-}" = 1 ] && OPZ+=(-o runtime)
 find "$R" -type f \( -name '*.dylib' -o -name '*.node' -o -perm +111 \) -print0 | while IFS= read -r -d '' f; do if file -b "$f" | grep -q Mach-O; then codesign "${OPZ[@]}" --entitlements "$QUI/permessi.plist" "$f" 2>/dev/null; fi; done
 codesign "${OPZ[@]}" --entitlements "$QUI/permessi.plist" "$A" 2>/dev/null; codesign --verify --deep --strict "$A"
 if otool -L "$R/node/node" "$R"/vertex/motore/pronto/*/{llama-server,*.dylib} | grep -q /opt/homebrew; then echo "Attenzione: qualcosa usa Homebrew"; exit 1; fi
 if grep -r -a -l -i -E "(Users|home)/$IO([^A-Za-z0-9]|$)" "$A"; then echo "Nell'app resta il nome dell'utente di questo computer: vedi i file qui sopra"; exit 1; fi
-D="$FUORI/Vertex-$V-mac.dmg"; T="$(mktemp -d)"; cp -R "$A" "$T/"; cp "$P/LICENSE" "$T/Licenza.txt"; ln -s /Applications "$T/Applicazioni"; [ "$F" != - ] || cp "$QUI/Prima apertura.txt" "$T/"; rm -f "$D"; hdiutil create -quiet -volname Vertex -srcfolder "$T" -format ULFO "$D"; rm -rf "$T"
+D="$FUORI/Vertex-$V-mac.dmg"; T="$(mktemp -d)"; cp -R "$A" "$T/"; cp "$P/LICENSE" "$T/License.txt"; ln -s /Applications "$T/Applications"; [ "$F" != - ] || cp "$QUI/Prima apertura.txt" "$T/Read me first - Prima apertura.txt"; rm -f "$D"; hdiutil create -quiet -volname Vertex -srcfolder "$T" -format ULFO "$D"; rm -rf "$T"
 if [ "$F" != - ]; then codesign --force --timestamp -s "$F" "$D"; if [ -n "${NOTARIZZA:-}" ]; then xcrun notarytool submit "$D" --keychain-profile "$NOTARIZZA" --wait; xcrun stapler staple "$D"; fi; fi
 echo "App:      $A ($(du -sh "$A" | cut -f1))"; echo "Immagine: $D ($(du -sh "$D" | cut -f1))"

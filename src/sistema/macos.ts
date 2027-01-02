@@ -17,6 +17,21 @@ export function memoriaMac(totale: number, limite: number, vmstat: string): numb
   const libera = (n("free") + n("inactive") + n("speculative") + n("purgeable")) * pagina / MB, tetto = limite || tettoMac(totale);
   return Math.floor(Math.min(tetto, Math.max(libera - 500, totale / 2)));
 }
+/** MB per un modello che sta tutto in memoria, cioè senza esperti da leggere dal disco: su un M4 da 16 GB scrive a 33 token/s invece di 21, quindi si arriva più vicino al limite.
+ *  concessi: quanto Metal dichiara di poter usare (12.124 MB su quel Mac, più dei due terzi). grafica: MB già presi dagli altri programmi, che dallo stesso limite pescano.
+ *  Restano liberi 100 MB. Misurato: Qwen4 con le bozze occupava 11.614 MB e gli altri programmi 626, quindi oltre il limite, e scriveva ancora alla stessa velocità. Se ne prendono di più il modello
+ *  si riapre più piccolo da solo, in due o tre secondi. Fino al motore 5 ne servivano 300: divideva il modello in due pezzi che si sovrapponevano, e 333 MB contavano due volte.
+ *  I programmi aperti non tolgono altrettanto posto: macOS li comprime, circa due volte e mezzo, e mette su disco ciò che non si usa. Misurato lì: con Safari e altri 5.500 MB, un quarto in uso
+ *  continuo, Qwen4 scrive ancora a 44 token/s e gli altri restano svelti. Contandoli per intero bastava Safari con sette schede per scendere a 23. Se invece vanno in affanno se ne accorge "rientri". */
+export function interaMac(totale: number, concessi: number, grafica: number, vmstat: string): number {
+  const pagina = Number(/page size of (\d+)/.exec(vmstat)?.[1]) || 16384, n = (k: string) => (Number(new RegExp(`${k}:\\s+(\\d+)`).exec(vmstat)?.[1]) || 0) * pagina / MB;
+  const programmi = n("Anonymous pages") + n("Pages stored in compressor"), resta = programmi ? totale - n("Pages wired down") - 600 - programmi * .4 : 0; // 600: i file che macOS tiene comunque in memoria
+  return Math.floor(Math.min(concessi - grafica - 100, Math.max(resta, memoriaMac(totale, 0, vmstat))));
+}
+/** vm_stat come sarebbe con il nostro modello chiuso: i suoi MB tornano liberi. */
+export const senzaMac = (vmstat: string, nostri: number) => { const p = Math.round(nostri * MB / (Number(/page size of (\d+)/.exec(vmstat)?.[1]) || 16384)); return vmstat.replace(/(Pages free:\s+)(\d+)/, (_, a, n) => a + (Number(n) + p)).replace(/(Pages wired down:\s+)(\d+)/, (_, a, n) => a + Math.max(0, Number(n) - p)); };
+/** Da M3 in poi (e A17) la scheda è la nona generazione: solo lì il motore ha i calcoli che rendono convenienti le bozze. */
+export const nonaMac = (nome: string) => { const [, serie, n] = /Apple ([MA])(\d+)/.exec(nome) || []; return Number(n) >= (serie === "A" ? 17 : 3); };
 /** Memoria per il motore su un Mac usato normalmente: gli altri programmi ne tengono circa 5,5 GB. */
 export const tipicaMac = (totale: number) => Math.floor(Math.min(tettoMac(totale), Math.max(totale / 2, totale - 5500)));
 /** Il pannello di scelta di macOS, aperto da osascript. "" se si annulla. Titolo e tipo arrivano come argomenti, fuori dal codice.
@@ -37,10 +52,16 @@ async function prepara(nota: string): Promise<void> {
     if ((await pagine({ file, pagine: [1] }, true)).some(f => f.pezzi.some(p => p.t.includes(RIGA.split(" ")[0])))) fs.writeFileSync(nota, ora);
   } catch {} finally { if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
 }
+/** MB che Metal dichiara di poter usare: cambia con il Mac e con la versione di macOS. Non cambia finché il programma è acceso, a meno che non lo cambi l'utente. */
+const metal = new Map<number, Promise<number>>(), concessi = (limite: number) => { let x = metal.get(limite); if (!x) metal.set(limite, x = leggi("osascript", ["-l", "JavaScript", "-e", 'ObjC.import("Metal"); Math.floor(Number($.MTLCreateSystemDefaultDevice().recommendedMaxWorkingSetSize) / 1048576)']).then(t => Number(t.trim()) || limite || Math.floor(tettoMac(TOTALE)))); return x; };
+/** MB di memoria grafica in uso adesso, di tutti i programmi. */
+export const graficaMac = (ioreg: string) => Math.ceil([...ioreg.matchAll(/"In use system memory"=(\d+)/g)].reduce((s, x) => s + Number(x[1]), 0) / MB);
+const contaVm = async (quali: string) => { const v = await leggi("vm_stat", []); return Math.round((Number(new RegExp(quali + ":\\s+(\\d+)").exec(v)?.[1]) || 0) * (Number(/page size of (\d+)/.exec(v)?.[1]) || 16384) / MB); };
+const grafica = async () => graficaMac(await leggi("ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])), limite = async () => parseInt(await leggi("sysctl", ["-n", "iogpu.wired_limit_mb"])) || 0;
 const leggi = (exe: string, a: string[]) => new Promise<string>(ok => execFile(exe, a, { timeout: 6000, encoding: "utf8" }, (e, o) => ok(e ? "" : o)));
 
 export const macos: Sistema = {
-  nome: "macOS, zsh", shell: "zsh", server: "llama-server", gruppo: true, motoreDa: 5, unificata: true, finestraMax: TOTALE < 12 * 1024 ? 16384 : Infinity,
+  nome: "macOS, zsh", shell: "zsh", server: "llama-server", gruppo: true, motoreDa: 7, unificata: true, finestraMax: TOTALE < 12 * 1024 ? 16384 : Infinity,
   get versione() { try { return "macOS " + /<key>ProductVersion<\/key>\s*<string>([\d.]+)</.exec(fs.readFileSync("/System/Library/CoreServices/SystemVersion.plist", "utf8"))![1]; } catch { return `macOS (Darwin ${os.release()})`; } },
   // La prima delle lingue scelte nelle Impostazioni. L'app aperta dal Finder non riceve LANG, e senza quello Node direbbe sempre inglese.
   lingua: () => { try { return /[a-z]{2,3}(-\w+)*/i.exec(execFileSync("defaults", ["read", "-g", "AppleLanguages"], { encoding: "utf8", timeout: 3000 }))?.[0] || ""; } catch { return ""; } },
@@ -65,14 +86,18 @@ export const macos: Sistema = {
   estrai: (file, dove) => spawnSync("tar", ["-xf", file, "-C", dove]).status === 0,
   // Senza tastiera e mouse un Mac va in stop anche a metà di una lettura o di un download, sui portatili dopo pochi minuti. Lo schermo può spegnersi, e chiudendo il coperchio si ferma comunque.
   sveglio: () => { const p = spawn("caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }); p.on("error", () => {}); p.unref(); return () => { p.kill(); }; },
-  scambio: async () => { const v = await leggi("vm_stat", []); return Math.round((Number(/Swapouts:\s+(\d+)/.exec(v)?.[1]) || 0) * (Number(/page size of (\d+)/.exec(v)?.[1]) || 16384) / MB); },
-  capienza: tipicaMac(TOTALE),
+  scambio: () => contaVm("Swapouts"), rientri: () => contaVm("Swapins"),
+  capienza: tipicaMac(TOTALE), bozze: TOTALE >= 12 * 1024 && nonaMac(os.cpus()[0]?.model || ""),
   // Il livello di "pressione termica" di macOS: si legge senza permessi. I gradi invece li vede solo l'amministratore.
   calore: async () => Number(/(\d+)\s*$/.exec(await leggi("notifyutil", ["-g", "com.apple.system.thermalpressurelevel"]))?.[1]) || 0,
-  scheda: async () => {
-    const [l, v, nome] = await Promise.all([leggi("sysctl", ["-n", "iogpu.wired_limit_mb"]), leggi("vm_stat", []), leggi("sysctl", ["-n", "machdep.cpu.brand_string"])]); if (!v) return; const limite = parseInt(l) || 0;
-    return { nome: nome.trim() || "Mac", totale: Math.floor(limite || tettoMac(TOTALE)), libera: memoriaMac(TOTALE, limite, v) };
+  scheda: async (nostri = 0) => {
+    const [l, vera, nome] = await Promise.all([limite(), leggi("vm_stat", []), leggi("sysctl", ["-n", "machdep.cpu.brand_string"])]); if (!vera) return; const v = nostri ? senzaMac(vera, nostri) : vera;
+    const base = { nome: nome.trim() || "Mac", totale: Math.floor(l || tettoMac(TOTALE)), libera: memoriaMac(TOTALE, l, v) }; if (TOTALE < 12 * 1024) return base; // su 8 GB valgono le misure fatte lì
+    // Anche se un altro programma usa molta grafica non si scende sotto un quarto della memoria: quanto basta su un Mac da 8 GB per i modelli misurati.
+    const [c, tutta] = await Promise.all([concessi(l), grafica()]), g = Math.max(0, tutta - nostri); return { ...base, libera: Math.max(Math.min(base.libera, TOTALE / 4), Math.min(base.libera, c - g - 500)), intera: interaMac(TOTALE, c, g, v), bozze: nonaMac(nome) };
   },
+  // Il contatore si ferma al limite, 12.108 MB su 12.124: con 300 MB presi da un altro programma Qwen4 scriveva ancora a 33 token/s, con 600 a 23, con 900 a 18, con 1200 falliva.
+  graficaPiena: async (margine = 60) => { if (TOTALE < 12 * 1024) return false; const [c, g] = await Promise.all([limite().then(concessi), grafica()]); return g > c - margine; },
   // Darwin 22.4 è macOS 13.3: prima il motore ufficiale non si avvia.
   ostacoli: () => { const [a, b] = os.release().split(".").map(Number); return process.arch !== "arm64" ? [tr("Serve un Mac con processore Apple (M1 o successivo).")] : a < 22 || a === 22 && b < 4 ? [tr("Serve macOS 13.3 o successivo: aggiorna il sistema da Impostazioni, Generali.")] : []; },
 };

@@ -1,3 +1,55 @@
+VERTEX: FIRST START                       (in italiano più sotto)
+
+1. Drag Vertex into the Applications folder and open it from there.
+
+2. macOS will say it cannot verify the app. That is expected: Vertex is
+   not signed with a paid Apple account yet. Go on only if you got it
+   from github.com/realilorenzo3-stack/vertex-local.
+   Press "Done", not "Move to Trash", then:
+   - open System Settings, Privacy & Security
+   - scroll down to "Vertex was blocked" and press "Open Anyway"
+   - confirm with your Mac password
+   You only do this once.
+
+3. On the page Models press Download next to the recommended model.
+   You can stop a download: it starts again from where it was.
+
+4. Go back to New chat and write. The first message waits for the model
+   to load.
+
+WHAT YOU NEED
+A Mac with Apple silicon (M1 or later), at least 8 GB of memory, macOS
+14.5 or later. Before using a model close the other heavy programs,
+above all the browser: with 8 GB it makes a big difference.
+
+WHAT TO EXPECT
+Models are heavily compressed and can be wrong: check what matters. If
+you give Vertex a folder, it can change its files and run commands. It
+asks first: read what you are about to approve.
+
+PRIVACY
+The model runs on your Mac: chats and documents don't leave it. Only
+downloads go online, plus web search if you turn it on, and the
+connections you add yourself.
+
+IF SOMETHING GOES WRONG
+Page Models, "Copy report", and paste it on
+https://github.com/realilorenzo3-stack/vertex-local/issues
+with two lines about what you were doing. It holds the technical data
+of the Mac, not your chats or your name. That page is public.
+
+REMOVING IT
+Chats and models are in a folder that opens from the Vertex menu,
+"Show Data in Finder". Put that folder and the app in the Trash.
+
+LICENSE
+Vertex is free software under the MIT license (License.txt), without
+any warranty.
+
+
+========================================================================
+
+
 VERTEX: PRIMA APERTURA
 
 1. Trascina Vertex nella cartella Applicazioni e aprilo da lì.
@@ -12,24 +64,21 @@ VERTEX: PRIMA APERTURA
    Serve una volta sola.
 
 3. Nella pagina Modelli premi Scarica accanto a quello consigliato.
-   Pesano da 10 a 38 GB. Il download si può interrompere: riparte da
-   dove era.
+   Il download si può interrompere: riparte da dove era.
 
 4. Torna su Nuova chat e scrivi. Il primo messaggio aspetta che il
    modello si carichi.
 
 COSA SERVE
 Un Mac con processore Apple (M1 o successivo), almeno 8 GB di memoria,
-macOS 14.5 o successivo. Con 8 GB chiudi gli altri programmi prima di
-usare un modello, soprattutto il browser: fa molta differenza.
+macOS 14.5 o successivo. Prima di usare un modello chiudi gli altri
+programmi pesanti, soprattutto il browser: con 8 GB fa molta differenza.
 
 COSA ASPETTARSI
-È una versione di prova. Finora è stata usata solo su un MacBook Air M2
-da 8 GB: con Qwen4 scrive da 11 a 15 token al secondo (un token è un
-pezzo di parola). I modelli sono molto compressi e possono sbagliare:
-controlla le cose importanti. Se dai a Vertex una cartella può
-modificarne i file ed eseguire comandi: prima ti chiede conferma, leggi
-che cosa stai per approvare.
+I modelli sono molto compressi e possono sbagliare: controlla le cose
+importanti. Se dai a Vertex una cartella può modificarne i file ed
+eseguire comandi: prima ti chiede conferma, leggi che cosa stai per
+approvare.
 
 PRIVACY
 Il modello gira sul tuo Mac: chat e documenti non escono dal computer.
@@ -42,11 +91,10 @@ https://github.com/realilorenzo3-stack/vertex-local/issues
 con due righe su che cosa stavi facendo. Contiene i dati tecnici del
 Mac, non le chat né il tuo nome. La pagina è pubblica: chiunque può
 leggere ciò che scrivi.
-Per misurare la velocità: Impostazioni, "Questo computer", "Prova".
 
 PER TOGLIERLO
 Chat e modelli stanno in una cartella che si apre dal menu Vertex,
 "Mostra i dati nel Finder". Cestina quella cartella e l'app.
 
 LICENZA
-Vertex è software libero con licenza MIT (Licenza.txt), senza garanzie.
+Vertex è software libero con licenza MIT (License.txt), senza garanzie.

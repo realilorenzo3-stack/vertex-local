@@ -1,7 +1,7 @@
 // Misure del motore, uguali su Windows e Mac. Come si usano è scritto in AIUTO: si stampa quando manca il comando.
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import net from "node:net";
-import { DIRS } from "../src/config.ts"; import { dopo, tr } from "../src/lingua.ts"; import { sistema } from "../src/sistema/index.ts"; import { listModels, weigh } from "../src/models.ts"; import { enginesFor, findLlama, llamaArgs, ownCtx } from "../src/backends/llama.ts";
+import { DIRS } from "../src/config.ts"; import { dopo, tr } from "../src/lingua.ts"; import { sistema } from "../src/sistema/index.ts"; import { listModels, weigh } from "../src/models.ts"; import { enginesFor, findLlama, llamaArgs } from "../src/backends/llama.ts"; import { pianifica, stimaDi } from "../src/backends/piano.ts";
 
 const AIUTO = [
   dopo("// Misure del motore, uguali su Windows e Mac. Serve Node 24 o successivo."),
@@ -26,20 +26,21 @@ async function disco() {
   await f.close();
 }
 async function memoria() {
-  console.log(tr`memoria totale ${f1(os.totalmem() / 2 ** 30)} GB, per il motore ${(await sistema.scheda())?.libera} MB`);
+  const s = await sistema.scheda();
+  console.log(tr`memoria totale ${f1(os.totalmem() / 2 ** 30)} GB, per il motore ${s?.libera} MB` + (s?.intera ? tr`, ${s.intera} se il modello ci sta tutto` : ""));
   if (mac) console.log([testo("sw_vers"), testo("sysctl", "machdep.cpu.brand_string", "hw.memsize", "hw.perflevel0.physicalcpu", "hw.perflevel1.physicalcpu", "iogpu.wired_limit_mb", "vm.swapusage"), testo("vm_stat")].join("\n"));
 }
 async function motore() {
   const m = listModels().find(x => x.engine === "llama" && (x.id === chi || x.id.toLowerCase().includes(String(chi).toLowerCase()))); if (!m) throw new Error(tr`modello non trovato: ${chi}`);
-  const libera = (await sistema.scheda())?.libera, motori = enginesFor(m, libera), exe = o("exe") || (mac ? motori[0]?.exe : findLlama()?.exe); if (!exe) throw new Error(tr("manca il motore: vertex motore installa")); const w = weigh(m), quanti = +o("token", 256);
+  const scheda = await sistema.scheda(), libera = scheda?.libera, motori = enginesFor(m, libera), exe = o("exe") || (mac ? motori[0]?.exe : findLlama()?.exe); if (!exe) throw new Error(tr("manca il motore: vertex motore installa")); const w = weigh(m), quanti = +o("token", 256);
   // Le impostazioni di Vertex per questo computer, se non se ne chiedono altre.
-  const auto = mac && libera && !o("exe") && motori[0]?.own && ["cache", "ub", "ctx", "t"].every(k => o(k) === undefined), scelte = auto && llamaArgs({ model: m, ctx: ownCtx(m, libera, w), vision: false }, libera, w, undefined, true), di = k => { const i = scelte.indexOf(k); return i < 0 ? 0 : +scelte[i + 1]; };
-  const ctx = auto ? di("-c") : +o("ctx", 8192), ub = auto ? di("-ub") : +o("ub", 1024), cache = auto ? di("--moe-cache-mib") : +o("cache", 2000);
+  const auto = mac && libera && !o("exe") && motori[0]?.own && ["cache", "ub", "ctx", "t"].every(k => o(k) === undefined), piano = auto && await pianifica(m, w, libera, 0, false, stimaDi(exe, m), scheda.intera, !!scheda.bozze), scelte = auto && llamaArgs({ model: m, ctx: piano.ctx, vision: false }, libera, w, undefined, true, undefined, piano), di = k => { const i = scelte.indexOf(k); return i < 0 ? 0 : +scelte[i + 1]; };
+  const ctx = auto ? di("-c") : +o("ctx", 8192), ub = auto ? di("-ub") : +o("ub", 1024), cache = auto ? piano.intero ? 0 : piano.cache : +o("cache", 2000);
   const port = await new Promise(k => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => k(p)); }); }), url = "http://127.0.0.1:" + port;
   const args = auto ? [...scelte, "--host", "127.0.0.1", "--port", String(port), ...sue] : ["-m", m.path, "-np", "1", "-c", String(ctx), "--jinja", "--no-ui", "--offline", "-cram", "0", "--no-mmproj", "-ngl", "99", "-ub", String(ub), "-b", String(ub), "-t", o("t", String(mac ? 4 : 16)),
     ...(m.moe ? ["-cmoe", ...(mac ? ["-nr"] : []), ...(cache ? ["--moe-cache-mib", String(cache)] : [])] : []), ...(m.engram ? ["--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"] : []), "--host", "127.0.0.1", "--port", String(port), ...sue];
   console.log(tr`${m.id}: esperti ${Math.round(w.experts)} MB, altri pesi ${Math.round(w.rest)} MB` + `\n${path.basename(exe)} ${args.slice(2).join(" ")}`);
-  const log = path.join(DIRS.logs, "misura.log"), out = fs.openSync(log, "w"), prima = pagine(), t0 = performance.now(), p = spawn(exe, args, { stdio: ["ignore", out, out], windowsHide: true, env: { ...process.env, ...(o("diretto", "1") === "1" ? { LLAMA_MOE_CACHE_DIRECT_IO: "1" } : {}) } });
+  const log = path.join(DIRS.logs, "misura.log"), out = fs.openSync(log, "w"), prima = pagine(), t0 = performance.now(), p = spawn(exe, args, { stdio: ["ignore", out, out], windowsHide: true, env: { ...process.env, ...(o("diretto", "1") === "1" ? { LLAMA_MOE_CACHE_DIRECT_IO: "1" } : {}), ...(piano?.leggera ? { VERTEX_BOZZA_LEGGERA: "1" } : {}), ...(piano?.vaglio ? { VERTEX_VAGLIO: "1" } : {}) } });
   const via = () => { try { p.kill("SIGKILL"); } catch {} }; process.on("exit", via); process.on("SIGINT", () => process.exit(1));
   for (;;) { if (p.exitCode !== null || p.signalCode) throw new Error(tr`il motore si è fermato: vedi ${log}` + "\n" + fs.readFileSync(log, "utf8").split("\n").filter(l => /error|fail|unable/i.test(l)).slice(-4).join("\n")); try { if ((await fetch(url + "/health")).ok) break; } catch {} if (performance.now() - t0 > 300000) throw new Error(tr("non si carica entro 5 minuti")); await new Promise(k => setTimeout(k, 300)); }
   console.log(tr`caricato in ${f1((performance.now() - t0) / 1000)} s`); const riga = { data: new Date().toISOString().slice(0, 16), modello: m.id, cache, ub, ctx };
@@ -50,7 +51,7 @@ async function motore() {
     riga[nome] = nome === "lettura" ? f1(prompt_n / prompt_ms * 1000) : f1(predicted_per_second);
   }
   const fine = pagine(); if (mac) { riga.scambioMB = Math.round((fine.scambio - prima.scambio) * 16384 / 2 ** 20); console.log(tr`scritti nello swap ${riga.scambioMB} MB (deve restare vicino a 0), ${testo("sysctl", "-n", "vm.swapusage")}`); } via();
-  if (mac) console.log("\n" + tr`Da condividere: ${testo("sysctl", "-n", "machdep.cpu.brand_string")}, ${os.totalmem() / 2 ** 30} GB (${libera} MB per il motore), macOS ${testo("sw_vers", "-productVersion")}, ${path.basename(path.dirname(exe))}, ${m.id}, finestra ${ctx}, ${cache ? tr`esperti ${cache} MB` : tr("tutto in memoria")}, blocchi ${ub}: scrive a ${riga.codice} e ${riga.italiano} token/s, legge a ${riga.lettura}, swap ${riga.scambioMB} MB`);
+  if (mac) console.log("\n" + tr`Da condividere: ${testo("sysctl", "-n", "machdep.cpu.brand_string")}, ${os.totalmem() / 2 ** 30} GB (${libera} MB per il motore), macOS ${testo("sw_vers", "-productVersion")}, ${path.basename(path.dirname(exe))}, ${m.id}, finestra ${ctx}, ${cache ? tr`esperti ${cache} MB` : tr("tutto in memoria") + (piano?.bozze ? ", " + tr("con le bozze") : "")}, blocchi ${ub}: scrive a ${riga.codice} e ${riga.italiano} token/s, legge a ${riga.lettura}, swap ${riga.scambioMB} MB`);
   if (o("nota") !== undefined) { const f = path.join(import.meta.dirname, "misure.tsv"); riga.nota = o("nota"); if (!fs.existsSync(f)) fs.writeFileSync(f, Object.keys(riga).join("\t") + "\n"); fs.appendFileSync(f, Object.values(riga).join("\t") + "\n"); }
 }
 try { await ({ disco, memoria, motore }[cosa] || (() => console.log(AIUTO.map(x => tr(x)).join("\n"))))(); process.exit(0); } catch (e) { console.error(e.message); process.exit(1); }

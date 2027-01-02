@@ -17,6 +17,8 @@ const USI: [string, string][][] = [[
   [dopo("vertex modelli"), dopo("elenca i modelli trovati")],
   [dopo("vertex modelli scarica NOME"), dopo("scarica un modello consigliato")],
   [dopo("vertex modelli aggiungi FILE"), dopo("usa un modello GGUF che hai già, senza copiarlo")],
+  [dopo("vertex modelli esporta FILE"), dopo("salva l'elenco dei modelli scaricati")],
+  [dopo("vertex modelli importa FILE"), dopo("scarica i modelli di un elenco")],
   [dopo("vertex motore installa"), dopo("scarica e prepara il motore")],
   [dopo("vertex controlla"), dopo("dice se questo computer è adatto, e prepara un resoconto da mandare; con --prova misura anche la velocità (un minuto o due)")],
   [dopo("vertex server"), dopo("avvia l'interfaccia del browser senza aprirla")],
@@ -33,7 +35,7 @@ const testo = { type: "string" } as const, segno = { type: "boolean" } as const;
 const { values: s, positionals: p } = await (async () => { try { return parseArgs({ allowPositionals: true, options: { p: { type: "boolean", short: "p" }, continua: { type: "boolean", short: "c" }, modello: { type: "string", short: "m" }, agente: { type: "string", short: "a" }, cartella: testo, web: segno, file: { type: "string", multiple: true }, ragionamento: testo, conferme: testo, json: segno, prova: segno, rinomina: segno, rename: segno, help: { type: "boolean", short: "h" }, version: { type: "boolean", short: "v" }, aiuto: segno, versione: segno, continue: segno, model: testo, agent: testo, folder: testo, thinking: testo, approvals: testo, test: segno } }); } catch (e) { return spiega(() => (e as Error).message.split(". ")[0].replace(/(?<=-\w, --)(modello|agente)/, x => lingua() === "en" ? x === "modello" ? "model" : "agent" : x)); } })();
 const v = { ...s, continua: s.continua ?? s.continue, modello: s.modello ?? s.model, agente: s.agente ?? s.agent, cartella: s.cartella ?? s.folder, ragionamento: s.ragionamento ?? s.thinking, conferme: s.conferme ?? s.approvals, prova: s.prova ?? s.test, rinomina: s.rinomina ?? s.rename };
 /** I nomi inglesi dei comandi. */
-const COMANDI: Record<string, string> = { terminal: "chat", terminale: "chat", models: "modelli", engine: "motore", check: "controlla", help: "aiuto" }, AZIONI: Record<string, string> = { download: "scarica", add: "aggiungi", install: "installa" };
+const COMANDI: Record<string, string> = { terminal: "chat", terminale: "chat", models: "modelli", engine: "motore", check: "controlla", help: "aiuto" }, AZIONI: Record<string, string> = { download: "scarica", add: "aggiungi", install: "installa", export: "esporta", import: "importa" };
 const [cmd0 = "", ...resto] = p, cmd = COMANDI[cmd0] ?? cmd0, azione = AZIONI[resto[0]] ?? resto[0];
 
 /** Avanzamento di un download. */
@@ -69,6 +71,19 @@ try {
   else if (cmd === "modelli" && azione === "aggiungi") {
     if (!resto[1]) throw await errore(() => tr("Serve il file: vertex modelli aggiungi PERCORSO.gguf")); const { aggiungiTutti, DaRinominare } = await import("./aggiunti.ts"); let l; try { l = aggiungiTutti(resto.slice(1).map(x => path.resolve(x)), v.rinomina); } catch (e) { throw e instanceof DaRinominare ? new Error(e.message + "\n" + tr("Per far correggere il nome a Vertex, ripeti il comando con --rinomina alla fine.")) : e; }
     for (const r of l) console.log(`${r.model.id}: ${r.gia ? tr("c'è già") : tr("aggiunto, il file resta dov'è")}${r.parti > 1 ? ", " + tr`tutte e ${r.parti} le parti` : ""}${r.model.vision ? ", " + tr("vede le immagini") : ""}${r.avviso ? "\n" + r.avviso : ""}`);
+  }
+  else if (cmd === "modelli" && azione === "esporta") {
+    const { esporta } = await import("./elenco.ts"), { elenco, fuori } = esporta(), f = path.resolve(resto[1] || `vertex-${tr("modelli")}-${elenco.creato}.json`); fs.writeFileSync(f, JSON.stringify(elenco, null, 2) + "\n", { flag: "wx" });
+    console.log(tr`${elenco.modelli.length} modelli nell'elenco: ${f}` + (fuori ? "\n" + tr`${fuori} restano fuori: non li ha scaricati Vertex.` : ""));
+  }
+  else if (cmd === "modelli" && azione === "importa") {
+    if (!resto[1]) throw await errore(() => tr("Serve il file: vertex modelli importa ELENCO.json")); const { controlla } = await import("./elenco.ts"), { downloadModel, jobs } = await import("./downloads.ts"), { catalogo } = await import("./consigli.ts");
+    let dati; try { dati = JSON.parse(fs.readFileSync(resto[1], "utf8")); } catch (e: any) { throw e.code ? e : new Error(tr("Questo file non è un elenco di modelli di Vertex.")); } const l = await controlla(dati), nuovi = l.filter(m => m.stato === "scaricabile");
+    for (const m of l) console.log(`${m.nome}  ${m.gb} GB  ${m.stato === "presente" ? tr("c'è già") : m.stato === "assente" ? m.perche : tr("da scaricare")}`);
+    if (!nuovi.length) console.log(tr("Non c'è niente da scaricare.")); else {
+      if (process.stdin.isTTY) { const r = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout }), x = await r.question(tr`Scarico ${Math.ceil(nuovi.reduce((s, m) => s + m.gb, 0))} GB, uno alla volta? (s/n) `); r.close(); if (!/^\s*[sy]/i.test(x)) process.exit(0); }
+      for (const m of nuovi) { const c = catalogo().find(x => x.id === m.id), j = await downloadModel(m.repo, m.files!, m.nome, c?.bozza, c?.rev); await guarda(jobs.get(j.id)!); }
+    }
   }
   else if (cmd === "modelli") { const { allModels } = await import("./agent.ts"); for (const m of await allModels()) console.log(`${m.id}  ${m.sizeGB} GB  ${m.engine}${m.vision ? "  " + tr("visione") : ""}`); }
   else if (cmd === "" || cmd === "server") await browser(!cmd); else await spiega(() => tr`Comando sconosciuto: ${cmd0}`);

@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DIRS, gradino, GRANDE, loadSettings, registra, RITMO, utile, type Effort } from "../config.ts";
+import { DIRS, GRADINI, gradino, GRANDE, loadSettings, registra, RITMO, utile, type Effort } from "../config.ts";
 import { decFisso, locale, tr } from "../lingua.ts";
 import { GUASTO, jobs, mancanti } from "../downloads.ts";
 import { sistema } from "../sistema/index.ts";
@@ -12,8 +12,8 @@ import { thinkingOptions } from "../engine.ts";
 import { kvMB, weigh, type Weights } from "../models.ts";
 import { client, errorText, type Backend, type Open } from "./types.ts";
 import { freePort, launch } from "./process.ts";
-import { cacheUnica, ctxUnica, puntiUnica, UNICA } from "./unica.ts";
-import { FINESTRE, opzioni, pianifica, stimaDi, stimatore, TROPPO, type Piano } from "./piano.ts";
+import { AMPIA, cacheUnica, ctxUnica, PIENA, puntiUnica, UNICA } from "./unica.ts";
+import { ambienteBozze, conBozze, FINESTRE, haBozze, opzioni, pianifica, RIPRENDI, stimaDi, stimatore, TROPPO, type Piano, type Stima } from "./piano.ts";
 import { dimenticaCadute, fermato, segnaCaduta } from "./cadute.ts";
 import { chiedi, occhi, serve as quanti, stimato, type Blocco } from "./calcola.ts";
 
@@ -33,10 +33,10 @@ export const findLlama = (): Exe | undefined => ours() || official();
 /** Il motore installato sa andare più piano per scaldare meno? Dal 4 in poi, sui Mac. */
 export const conRitmo = () => { const a = ours(); return !!(sistema.unificata && a && stimatore(a.exe)); };
 /** Motori da provare per un modello, in ordine: il nostro con i numeri misurati o calcolati, per i modelli mai misurati anche il nostro che sceglie da sé, poi quello ufficiale.
- *  Senza una scheda adatta resta l'ufficiale. Sui Mac i modelli densi vanno con il nostro senza opzioni particolari: la gestione degli esperti lì non serve.
+ *  Senza una scheda adatta resta l'ufficiale. Sui Mac i modelli densi vanno con il nostro senza opzioni particolari, perché la gestione degli esperti lì non serve, a meno che accanto ci sia il modello per le bozze.
  *  I pesi ternari (Bonsai) l'ufficiale non li calcola sulla scheda NVIDIA: come riserva darebbe meno di una parola al secondo, meglio un errore chiaro. */
 export function enginesFor(m: Pick<Open["model"], "arch" | "moe" | "bozza" | "sizeGB" | "ternario">, vram?: number, a: Exe | undefined | null = ours(), b: Exe | undefined | null = official(), unica = sistema.unificata): Exe[] {
-  const pronto = !!(a && vram), fit = pronto && (!unica || !!m.moe && !!(UNICA[m.arch || ""] || stimatore(a!.exe))), noto = fit && (unica || (m.moe ? !!OWN[tipo(m)] : !!interi(m))), semplice = a && { ...a, own: false, semplice: true as const };
+  const pronto = !!(a && vram), fit = pronto && (!unica || !!(m.moe && UNICA[m.arch || ""] || (m.moe || haBozze(m)) && stimatore(a!.exe))), noto = fit && (unica ? !!m.moe : (m.moe ? !!OWN[tipo(m)] : !!interi(m))), semplice = a && { ...a, own: false, semplice: true as const };
   return [...(fit ? [a!] : []), ...(pronto && !noto ? [semplice!] : []), ...(fit && m.ternario ? [] : b ? [b] : semplice && !(pronto && !noto) ? [semplice] : [])];
 }
 
@@ -192,7 +192,7 @@ export function llamaArgs(o: Pick<Open, "model" | "ctx" | "vision"> & { posti?: 
   const fili = ["-t", String(Math.max(2, Math.min(16, cores - 4)))], manca = (cache: number) => new Error(tr`VRAM insufficiente: ne servono altri ${500 - cache} MB`);
   if (own && unica) {
     if (!w || !vram) throw new Error(tr("memoria non misurabile")); const p = piano || { ctx: o.ctx, ...cacheUnica(m, o.ctx, o.vision, vram, w) }; if (!p.intero && p.cache < 500) throw manca(p.cache);
-    return [...a, ...opzioni(m, o.ctx, p.ub, p.intero ? 0 : p.cache), ...(p.intero ? [] : fili)];
+    return [...a, ...opzioni(m, o.ctx, p.ub, p.intero ? 0 : p.cache, piano), ...(piano?.bozze ? conBozze(m) : []), ...(p.intero ? [] : fili)];
   }
   // Con la memoria unica la RAM è la stessa: se il modello non ci sta tutto, la scelta automatica lo riverserebbe nello swap (misurato con Gemma 4 26B su 8 GB: 7 GB).
   // Lì la cache degli esperti si calcola qui, con il contesto a 8 bit: ogni MB dato al contesto è un esperto in più da leggere dal disco.
@@ -243,17 +243,32 @@ export function pocaRam(registro: string, libera: number, totale: number): strin
   const rimedio = tr("Chiudi i programmi che non usi, di solito il browser con molte schede, poi libera la memoria (impostazioni, o /libera nel terminale) e scrivi di nuovo."), gb = decFisso(libera);
   return (tutto ? tr`C'è poca RAM libera (${gb} GB): il modello legge dal disco a ogni parola e sarà molto più lento, anche otto volte.` : tr`C'è poca RAM libera (${gb} GB): ${decFisso(+m![2] / 1024)} GB del modello restano sul disco e sarà più lento.`) + " " + rimedio;
 }
+/** Modelli che su questo Mac hanno finito la memoria grafica mentre lavoravano, perché un altro programma ne ha presa: per un quarto d'ora si usa un piano che ne occupa meno. Per un'ora, se a non starci più erano gli altri programmi. */
+const stretti = new Map<string, { mb: number; fino: number }>(), tettoDi = (id: string) => { const x = stretti.get(id); return x && x.fino > Date.now() ? x.mb : Infinity; };
+/** Quanto vale un piano: 3 tutto in memoria con le bozze, 2 con le bozze e pochi strati dal disco, 1 tutto in memoria, 0 in parte dal disco. Su un M4 da 16 GB Qwen4 scrive a 59, 46, 38 e 22-30 token/s. */
+export const rango = (p: Pick<Piano, "intero" | "bozze">) => p.bozze ? p.intero ? 3 : 2 : p.intero ? 1 : 0;
 export async function openLlama(o: Open): Promise<Backend> {
-  const key = crypto.randomBytes(24).toString("hex"), scheda = await sistema.scheda(), free = scheda?.libera || undefined, list = enginesFor(o.model, sistema.ostacoli(scheda).length ? undefined : free); let w: Weights | undefined; try { w = weigh(o.model); } catch {}
+  const key = crypto.randomBytes(24).toString("hex"), scheda = await sistema.scheda(), tetto = tettoDi(o.model.id), free = Math.min(scheda?.libera || 0, tetto) || undefined, insieme = Math.max(o.agenti || 0, loadSettings().agenti), intera = Math.min((scheda?.intera || 0) - (insieme > 1 ? insieme * 100 : 0), tetto), // ogni agente ha la sua memoria di lavoro
+    list = enginesFor(o.model, sistema.ostacoli(scheda).length ? undefined : free); let w: Weights | undefined; try { w = weigh(o.model); } catch {}
   let riserva = false, date = 0; while (list.length > 1 && fermato(o.model.id, list[0].label)) { list.shift(); riserva = true; }
   let l = list[0]; if (!l) { const j = jobs.get("motore"); throw new Error(j?.state === "scarico" ? tr`Il motore si sta ancora scaricando (${Math.floor(j.done / j.total * 100)}%): riprova fra poco.` : tr("Manca il motore: installalo dalla pagina Modelli o con  vertex motore installa")); }
   // Un modello denso molto più grande della memoria comune non è lento: blocca il computer. Meglio dirlo prima di caricarlo.
   const totale = os.totalmem() / 2 ** 20; if (sistema.unificata && !o.model.moe && w && w.rest + kvMB(w, 8192) + 400 > totale * .75) throw new Error(TROPPO(w.rest + kvMB(w, 8192) + 400, free || totale / 2));
-  const chiesta = o.ctx, scelta = chiesta && Math.max(chiesta, loadSettings().ctx); let piano: Piano | undefined, normale = 0, provati = Infinity; const serve = chiesta ? 0 : o.serve || 0; // normale: la finestra automatica prima di allargarla. provati: token per cui, su un Mac, allargarla non è bastato. scelta: senza il tetto del modello, com'è nelle impostazioni
+  const chiesta = o.ctx, scelta = chiesta && Math.max(chiesta, loadSettings().ctx); let piano: Piano | undefined, normale = 0, ampia = 0, persa = false, provati = Infinity, veloce = !!scheda?.bozze && insieme <= 1; const serve = chiesta ? 0 : o.serve || 0; // normale: la finestra automatica prima di allargarla. ampia: quella che si avrebbe senza bozze, se è di più. persa: allargandola si è rinunciato alle bozze. veloce: le bozze qui convengono, e a scrivere è uno solo. provati: token per cui, su un Mac, allargarla non è bastato. scelta: senza il tetto del modello, com'è nelle impostazioni
+  /** Il piano per tanti token su un Mac con questa memoria. mem: quella di solito libera. tutta: quella per un modello che ci sta intero. */
+  const trova = async (mem: number, tutta: number, serve: number, vista = o.vision, svelto = veloce) => {
+      const stima: Stima = (...x) => stimaDi(l.exe, o.model)(...x), con = (c: number, bozze = svelto) => pianifica(o.model, w!, mem, c, vista, stima, Math.max(0, tutta), bozze, !!scheda?.bozze), prima = await con(chiesta), normale = prima.ctx; let piano = prima, provati = Infinity;
+      const senza = prima.bozze && !chiesta ? await con(0, false).catch(() => undefined) : undefined; let ampia = senza && senza.ctx > normale ? senza.ctx : 0;
+      // Fin dove si arriva senza rinunciare alle bozze. Oltre, la chat si riassume.
+      if (senza) for (const c of FINESTRE.filter(c => c > Math.max(normale, ampia) && c <= AMPIA && c <= (o.model.ctxTrain || 0))) if ((await con(c).catch(() => undefined))?.bozze) { ampia = c; break; }
+      if (serve > utile(normale)) { const sta = (c: number) => c > normale && c <= (o.model.ctxTrain || normale), c = gradino(serve, sta); let p: Piano | undefined;
+        // Con le bozze: subito quella da 32768, poi quella da 65536, così una chat che cresce si ricarica poche volte. Se non ci stanno, la prima che basta.
+        if (prima.bozze) for (const c of [...new Set([PIENA, 65536, ...GRADINI].filter(c => sta(c) && utile(c) >= serve))].slice(0, 3)) { p = await con(c).catch(() => undefined); if (p?.bozze) break; }
+        if (c && !p?.bozze) p = ampia > c ? senza : await con(c, false).catch(() => undefined); if (p && p.ctx > normale) piano = p; else provati = serve; }
+      return { piano, normale, ampia, provati, persa: !!prima.bozze && !piano.bozze };
+  };
   let tolti = 0; const scegli = async (less = 0) => {
-    piano = undefined; if (l.own && sistema.unificata && free && w) { piano = await pianifica(o.model, w, free - less, chiesta, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)); normale = piano.ctx;
-      if (serve > utile(normale)) { const c = gradino(serve, c => c > normale && c <= (o.model.ctxTrain || normale)), p = c && await pianifica(o.model, w, free - less, c, o.vision, (c, ub, k) => stimaDi(l.exe, o.model)(c, ub, k)).catch(() => undefined); if (p && p.ctx > normale) piano = p; else provati = serve; }
-      o = { ...o, ctx: piano.ctx }; }
+    piano = undefined; if (l.own && sistema.unificata && free && w) { ({ piano, normale, ampia, provati, persa } = await trova(free - less, intera - less, serve)); o = { ...o, ctx: piano.ctx }; }
     else if (chiesta) o = { ...o, ctx: riduci(o.model, chiesta, o.vision, free && free - less, w, !!l.own) };
     else { normale = l.own && free && w ? ownCtx(o.model, free - less, w, o.vision) : Math.min(sistema.finestraMax, l.semplice && !sistema.unificata ? 32768 : Infinity, autoCtx(o.model, free, w, o.vision)); o = { ...o, ctx: Math.min(l.own ? Infinity : Math.max(normale, sistema.finestraMax), allarga(o.model, normale, serve, o.vision, free && free - less, w, !!l.own)) }; }
     tolti = less;
@@ -263,7 +278,8 @@ export async function openLlama(o: Open): Promise<Backend> {
   const ignoto = !!(l.own && !sistema.unificata && free && w && nuovo(o.model, free));
   if (ignoto && !CONTI.has(o.model.path)) { const c = await chiedi(l.exe, o.model, suDisco(w!), suDisco(w!) ? DISCO : {}, o.signal).catch(() => undefined); o.signal?.throwIfAborted(); if (c) CONTI.set(o.model.path, c); registra(`${o.model.id} non è fra i modelli misurati: ${c ? "conto della memoria fatto dal motore" : "il motore non sa fare il conto, uso i numeri prudenti"}`); }
   // Se il motore nostro non sa stimare un modello insolito si usa quello ufficiale. Se il modello non ci sta, invece, non ci starebbe nemmeno lì.
-  try { await scegli(); } catch (e) { if (!list[1] || (e as any).troppo) throw e; passa(list[1], e); await scegli(); }
+  // Con il limite messo dopo che la memoria grafica era finita un modello non deve diventare "troppo grande": senza, magari adesso ci sta.
+  try { await scegli(); } catch (e) { if ((e as any).troppo && stretti.delete(o.model.id)) return openLlama(o); if (!list[1] || (e as any).troppo && o.model.moe) throw e; passa(list[1], e); await scegli(); }
   let proc!: Awaited<ReturnType<typeof launch>>, url = "", http!: ReturnType<typeof client>;
   // Gli esperti che non stanno in RAM si leggono dal disco senza passare dalla cache di Windows: stessa velocità quando la RAM
   // è libera, e nessun crollo quando altri programmi la occupano (misurato con 6,6 GB liberi: 24-31 token/s contro cali fino a 5).
@@ -280,16 +296,18 @@ export async function openLlama(o: Open): Promise<Backend> {
   const ramPrima = os.freemem() / 2 ** 30;
   for (let less = 0; ; less += 900) {
     const nostro = { ...base, VERTEX_STORE: "1", VERTEX_PROFILE: profile, VERTEX_RITMO: RITMO }, solo = { VERTEX_SOLO_TESTO: "1" }, testo = o.vision ? {} : solo;
-    const env = !l.own ? base : sistema.unificata ? nostro : interi(o.model) ? { ...base, ...testo } : !o.model.moe ? !gira(o.model, free || 0) ? { ...base, ...testo } : { ...base, ...solo, VERTEX_GIOSTRA: "1", GGML_OP_OFFLOAD_MIN_BATCH: "1" }
+    const env: NodeJS.ProcessEnv = !l.own ? base : sistema.unificata ? nostro : interi(o.model) ? { ...base, ...testo } : !o.model.moe ? !gira(o.model, free || 0) ? { ...base, ...testo } : { ...base, ...solo, VERTEX_GIOSTRA: "1", GGML_OP_OFFLOAD_MIN_BATCH: "1" }
       // RAM che deve restare dopo aver riempito lo scaffale: leggendo, il driver ne prende altri 470 MB e i punti di ritorno 250. Le immagini, che qui legge il processore, un giga in più: con 800 ne restavano 100.
       : { ...(o.ctx > GRANDE ? { VERTEX_SHELF_MARGIN_MIB: process.env.VERTEX_SHELF_MARGIN_MIB || (o.vision ? "2000" : "1000") } : {}), ...nostro, ...testo, ...(OWN[tipo(o.model)] ? OWN[tipo(o.model)].env : w && suDisco(w) ? DISCO : {}), ...(free && w ? { VERTEX_AHEAD: String(ownCache(o.model, o.ctx, o.vision, free - less, w).ahead) } : {}) };
     if (l.own) { fs.mkdirSync(path.dirname(profile), { recursive: true }); fs.writeFileSync(RITMO, String(loadSettings().ritmo)); }
+    if (piano?.leggera) env.VERTEX_BOZZA_LEGGERA = "1"; if (piano?.vaglio) env.VERTEX_VAGLIO = "1"; if (piano && scheda?.bozze && UNICA[o.model.arch || ""]?.bozze) env.VERTEX_RIPRENDI = RIPRENDI; if (piano?.bozze) Object.assign(env, ambienteBozze(o.model));
     posti = postiCon(o.agenti || (l.own && INSIEME[tipo(o.model)] ? loadSettings().agenti || -1 : 0), less); const port = await freePort(); url = "http://127.0.0.1:" + port; http = client(url, key);
     try {
       const chi = l; proc = await launch({ exe: l.exe, url, onExit: esito => { segnaCaduta(o.model.id, chi.label, !!(chi.own || chi.semplice), esito); o.onExit(esito); }, signal: o.signal, env,
         args: [...llamaArgs({ ...o, posti }, free && free - less, w, undefined, l.own, undefined, piano), "--host", "127.0.0.1", "--port", String(port), "--cors-origins", "localhost", "--slot-save-path", DIRS.kv, ...loadSettings().extraArgs] }); break;
     } catch (e) {
       if (o.signal?.aborted) throw e;
+      if (piano?.bozze) { annota(e); veloce = false; less = -900; await scegli(); continue; } // prima si prova a rinunciare alle bozze
       if (free && (o.model.moe || l.own) && less < (l.own ? 900 : 1800) && (!(piano || chiesta || interi(o.model) || ignoto || o.ctx > normale) || await scegli(less + 900).then(() => true, () => false))) continue;
       const next = list[list.indexOf(l) + 1]; if (!next) { annota(e); const via = mancanti(); if (via.length) throw new Error(tr`Il motore non parte. ${GUASTO(via)} Per rimetterli: pagina Modelli, Ripara, oppure  vertex motore installa`); throw e; }
       passa(next, e); less = -900; await scegli();
@@ -299,9 +317,12 @@ export async function openLlama(o: Open): Promise<Backend> {
   // Alcuni template rifiutano certe combinazioni: si provano senza generare nulla e si tiene la prima accettata.
   const thinking: any = {}; for (const e of ["minimo", "normale", "alto"] as Effort[]) for (const x of thinkingOptions(e, { levels, effort })) { thinking[e] = x; if (await http.json("/apply-template", { messages: [{ role: "user", content: "a" }], ...x }).then(() => true, () => false)) break; }
   return {
-    base: chiesta ? undefined : normale, perServire: chiesta ? undefined : t => l.own && sistema.unificata ? t >= provati ? o.ctx : gradino(t, c => c <= (o.model.ctxTrain || o.ctx)) || o.ctx : Math.min(l.own ? Infinity : Math.max(normale, sistema.finestraMax), allarga(o.model, normale, t, o.vision, free && free - tolti, w, !!l.own)),
+    base: chiesta ? undefined : normale, ...(ampia > o.ctx ? { ampia } : {}), ...(persa ? { persa } : {}), perServire: chiesta ? undefined : t => l.own && sistema.unificata ? t >= provati ? o.ctx : gradino(t, c => c <= (o.model.ctxTrain || o.ctx)) || o.ctx : Math.min(l.own ? Infinity : Math.max(normale, sistema.finestraMax), allarga(o.model, normale, t, o.vision, free && free - tolti, w, !!l.own)),
     lento: ripiego ? tr("Con questo modello il motore di Vertex non parte: uso quello di riserva (llama.cpp ufficiale), di solito più lento. Il motivo è nel registro, vertex.log.") : riserva ? tr("Con questo modello il motore di Vertex si è chiuso due volte di fila: per un giorno uso quello di riserva, circa tre volte più lento. Per riprovare subito: pagina Modelli, accanto al modello, Riprova.") : scelta > o.ctx ? tr`La finestra di ${scelta.toLocaleString(locale())} token scelta nelle impostazioni è troppo ampia per questo modello su questo computer: uso ${o.ctx.toLocaleString(locale())}. Con "Automatica" la sceglie sempre Vertex.` : !chiesta && o.ctx > normale ? tr`Per leggere tutto il documento ho allargato la finestra da ${normale.toLocaleString(locale())} a ${o.ctx.toLocaleString(locale())} token.` + (o.ctx > GRANDE ? " " + tr("Con una finestra così ampia le prestazioni potrebbero scendere.") : "") : l.own && !sistema.unificata && o.model.moe ? pocaRam(leggiRegistro(), ramPrima, os.totalmem() / 2 ** 30) : undefined,
-    label: l.label, piano: fatto && (() => fatto.intero ? tr`tutto in memoria, blocchi da ${fatto.ub}` : tr`${Math.round(fatto.cache / w!.experts * 100)}% degli esperti in memoria (${fatto.cache} MB), blocchi da ${fatto.ub}`), ctx: props.default_generation_settings?.n_ctx || o.ctx, ...proc,
+    label: l.label, piano: fatto && (() => fatto.intero ? tr`tutto in memoria, blocchi da ${fatto.ub}` + (fatto.bozze ? ", " + tr("con le bozze") : "") : tr`${Math.round(fatto.cache / w!.experts * 100)}% degli esperti in memoria (${fatto.cache} MB), blocchi da ${fatto.ub}` + (fatto.bozze ? ", " + tr("con le bozze") : "") + (fatto.strati ? ", " + tr`dal disco solo i primi ${fatto.strati} strati` : "")),
+    otto: !!fatto && (!!fatto.otto || o.ctx > 32768), ...(fatto ? { traduce: true } : {}), ...(fatto && scheda?.intera ? { pressato: () => sistema.graficaPiena(fatto.intero || fatto.bozze ? 60 : 250), ...(fatto.intero || fatto.bozze ? { rientri: sistema.rientri } : {}), // letto in parte dal disco rallenta prima di toccare il limite
+      ...(rango(fatto) < (scheda.bozze && haBozze(o.model, w) ? 3 : 1) ? { migliora: async (serve: number, vista: boolean, agenti: number) => { const s = await sistema.scheda(fatto.mb), t = tettoDi(o.model.id), quanti = agenti ? insieme : loadSettings().agenti; if (!s?.intera) return false; const x = (await trova(Math.min(s.libera, t), Math.min(s.intera - (quanti > 1 ? quanti * 100 : 0) - 200, t), chiesta ? 0 : serve, vista && o.vision, !!s.bozze && quanti <= 1)).piano, si = rango(x) > rango(fatto); if (si) registra(`${o.model.id}: c'è posto per un piano più veloce, riapro il modello`); return si; } } : {}) } : {}),
+    ...(fatto?.mb ? { stringi: (affanno?: boolean) => { stretti.set(o.model.id, { mb: Math.min(fatto.mb!, tetto) - (affanno ? 2000 : fatto.bozze ? 300 : 800), fino: Date.now() + (affanno ? 3600e3 : 900e3) }); registra(`${o.model.id}: ${affanno ? "gli altri programmi non hanno più memoria" : "memoria grafica finita"} con un piano da ${Math.round(fatto.mb!)} MB, per un po' ne uso uno più piccolo`); } } : {}), ctx: props.default_generation_settings?.n_ctx || o.ctx, ...proc,
     stop: () => { if (proc.alive()) dimenticaCadute(o.model.id, l.label); return proc.stop(); },
     caps: { slots: true, tokenize: true, grammar: true, levels, effort, resize: false }, thinking, posti, postiCon,
     ...(molti ? { libera: async (k: number) => { await http.json(`/slots/${k}?action=erase`, {}, AbortSignal.timeout(20000)); } } : {}),

@@ -17,7 +17,15 @@ export interface Backend {
   caps: Caps;
   piano?(): string;                             // che cosa sta in memoria, per la diagnosi
   base?: number;                                // la finestra automatica senza documenti lunghi, se questa è stata allargata per farceli stare
+  ampia?: number;                               // la finestra che si aprirebbe rinunciando alle bozze: ci si passa quando la chat non sta più in questa
+  persa?: boolean;                              // per far stare la chat si è rinunciato alle bozze: quando non serve più si torna a "base"
   perServire?(token: number): number;           // la finestra che si aprirebbe per tanti token: serve a sapere se vale la pena ricaricare
+  otto?: boolean;                               // tiene la memoria della chat a 8 bit: quella salvata da un motore a 16 non la sa rileggere, se non la traduce
+  traduce?: boolean;                            // riprende anche una chat salvata nell'altro formato: su un Mac il motore nostro, dal 6
+  stringi?(affanno?: boolean): void;            // la memoria grafica è finita mentre lavorava: la prossima volta si apre con un piano che ne occupa meno. affanno: a non starci più sono gli altri programmi, serve molto più posto
+  pressato?(): Promise<boolean>;                // la memoria grafica è al limite: meglio passare a quel piano prima di cominciare
+  rientri?(): Promise<number>;                  // MB che gli altri programmi hanno ripreso dal disco: vedi Sistema. Solo dove il modello può lasciare loro del posto
+  migliora?(serve: number, vista: boolean, agenti: number): Promise<boolean>; // è aperto in un piano ridotto, perché mancava memoria o per immagini o agenti che non servono più: adesso, per tanti token, ce n'è uno più veloce?
   lento?: string;                               // perché qui sarà più lento o la finestra più piccola, da dire all'utente
   modelName?: string;                           // nome da mettere nella richiesta, se il server lo pretende
   thinking?: Record<Effort, object>;            // opzioni di ragionamento provate sul modello all'avvio
@@ -50,6 +58,8 @@ export function client(base: string, key = "") {
   };
   return { raw, json };
 }
+/** Il motore ha finito la memoria grafica? È ciò che risponde llama.cpp quando Metal rifiuta un calcolo. */
+export const memoriaFinita = (t: string) => /compute error|failed to process speculative batch|insufficient memory|out of (device )?memory/i.test(t);
 export function errorText(t: string, status: number): string {
   try { const j = JSON.parse(t), e = j.error ?? j; return String(typeof e === "string" ? e : e.message ?? e.error ?? t).slice(0, 400); } catch { return (t || tr`errore ${status}`).slice(0, 400); }
 }

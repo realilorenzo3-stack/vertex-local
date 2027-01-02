@@ -49,13 +49,15 @@ La pagina **Modelli** li ordina secondo la memoria del Mac e dice, per ognuno ch
 | Memoria | Modello consigliato | Cosa aspettarsi |
 |---|---|---|
 | 8 GB | Qwen4 35B, versione a 2 bit | **Provato** su un MacBook Air M2: 15 token/s a Mac fresco e 11-13 nelle risposte lunghe, finestra da 32.768. Con poco disco Gemma 4 26B (10 GB invece di 24): 10,9. Inkling 2 Mini: 7,5 |
-| 16 GB | Lo stesso, oppure Gemma 4 26B, la stessa di Windows (15 GB) | Calcolato: finestra da 131.072, il 70% degli esperti in memoria con Qwen4, il 53% con Gemma |
+| 16 GB | Lo stesso, oppure Inkling 2 Mini, o "Gemma 4 26B A4B leggero" (11,7 GB) | **Provato** su un Mac mini M4. Qwen4: **59 token/s di media** (62-69 con codice e ragionamento, 44-49 con prosa e mail in italiano), 54 con un browser aperto su sette schede, da 16 a 42 se un altro programma occupa la memoria grafica. Serve un chip M3 o successivo: su M1 e M2 non è provato, e sarà più lento. Gemma 4 26B leggero: **48 di media** (41-55). Inkling 2 Mini: **43** (34-53). Gemma 4 12B: **35** (22-53). Bonsai 27B: 17-19. La versione normale di Gemma 4 26B (15 GB) non ci sta tutta: 23. Con una chat da 30.000 token restano tra il 65 e il 90% della velocità. La finestra si allarga da sola quando serve |
 | 24 GB | Lo stesso | Calcolato: tutto in memoria |
 | 32 GB | Lo stesso, oppure Inkling 2 Mini meno compresso | Calcolato: tutto in memoria |
 | 48 GB | Qwen4 35B meno compresso (4 bit) | Calcolato: tutto in memoria |
 | 64 GB o più | Qwen3.8 Flash-Next (`flash`), 177 miliardi di parametri | Calcolato: tutto in memoria |
 
 "Calcolato" vuol dire che il motore ha stimato la memoria, ma nessuno l'ha ancora provato. Se hai uno di questi Mac, `controlla --prova` dura due minuti ed è la misura che manca.
+
+Sul Mac mini, a parità di file e di domande, con Qwen4 Vertex scrive a **61 token/s**, PolyStrata a 39, llama.cpp con le impostazioni migliori a 37, Strata a 22, LM Studio a 21. Nel leggere un testo lungo PolyStrata è più veloce: 402 token/s contro 273.
 
 Su un portatile senza ventola una risposta lunga scalda: in **Impostazioni**, **Ritmo** la rallenta e tiene il Mac più fresco (a 70%: 73 gradi invece di 85, 11 token/s invece di 15,5).
 

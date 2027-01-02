@@ -27,6 +27,8 @@ const libero = () => { const f = fs.statfsSync(DIRS.data); return f.bavail * f.b
 /** Ciò che non cambia da una domanda all'altra. Le frasi si scrivono ogni volta: la lingua può cambiare mentre il programma è acceso. */
 type Fisso = Omit<Pc, "disco" | "ostacoli" | "avvisi">;
 let visto: { pc: Fisso; quando: number } | undefined;
+/** Su un Mac: MB per un modello che ci sta tutto, quando non ce n'è già uno in memoria. La misura fatta mentre lavora ne vedrebbe pochi: vale la più alta. */
+let riposo = 0; export const interaRiposo = () => riposo;
 const conFrasi = (p: Fisso): Pc => ({ ...p, processore: p.processore || tr("sconosciuto"), disco: libero(), ostacoli: sistema.ostacoli(p.scheda), avvisi: [
   ...(p.mac && p.ram < 12 ? [tr("Con 8 GB di memoria chiudi gli altri programmi, soprattutto il browser, prima di usare un modello.")] : []),
   ...(!p.mac && p.ram < 14 ? [tr`Vertex è stato provato con 16 GB di RAM, qui ce ne sono ${Math.round(p.ram)}: i modelli leggeranno di più dal disco e saranno più lenti.`] : []),
@@ -34,7 +36,7 @@ const conFrasi = (p: Fisso): Pc => ({ ...p, processore: p.processore || tr("scon
 /** Chiedere la scheda costa un decimo di secondo, e l'interfaccia guarda lo stato anche ogni secondo: vale la risposta di prima, se non è più vecchia di tanti secondi. Se la scheda non si è trovata si richiede presto: può essere stato un caso. */
 export async function computer(secondi = 600): Promise<Pc> {
   if (visto && Date.now() - visto.quando < (visto.pc.scheda ? secondi : Math.min(secondi, 20)) * 1000) return conFrasi(visto.pc);
-  const pc = { scheda: await sistema.scheda(), mac: sistema.unificata, processore: os.cpus()[0]?.model.replace(/\((R|TM)\)/g, "").replace(/\s+/g, " ").trim() || "", core: os.availableParallelism(), ram: os.totalmem() / 2 ** 30 }; visto = { pc, quando: Date.now() }; return conFrasi(pc);
+  const pc = { scheda: await sistema.scheda(), mac: sistema.unificata, processore: os.cpus()[0]?.model.replace(/\((R|TM)\)/g, "").replace(/\s+/g, " ").trim() || "", core: os.availableParallelism(), ram: os.totalmem() / 2 ** 30 }; riposo = Math.max(riposo, pc.scheda?.intera || 0); visto = { pc, quando: Date.now() }; return conFrasi(pc);
 }
 
 export type Esito = "si" | "lento" | "no";
@@ -42,7 +44,7 @@ export interface Qui { esito: Esito; perche?: string; misura?: string; consiglia
 /** Come andrebbe un modello del catalogo su questo computer. "pieno": c'è, o ci sarà, il motore di Vertex. */
 export function adatto(c: Suggested, pc: Pc, pieno: boolean): Qui {
   const p = PESI[c.pesi || c.id], s = pc.scheda; if (!p) return { esito: "si" }; if (!s || pc.ostacoli.length) return { esito: "no", perche: pc.ostacoli[0] || tr("Manca una scheda video adatta") };
-  const calcolato = tr("Calcolato per questo Mac, non ancora provato"), veloce = (l: Suggested["misure"], gb: number) => l?.find(([x]) => gb >= x - .4)?.[1];
+  const calcolato = tr("Calcolato per questo Mac, non ancora provato"), veloce = (l: Suggested["misure"], gb: number) => { const m = l?.find(([x]) => gb >= x - .4); return m && (!m[2] || s.bozze) ? m[1] : undefined; };
   // Sui Mac, con il motore di Vertex, conta la memoria che resta di solito: gli esperti che non ci stanno si leggono dal disco.
   if (pc.mac && pieno) { const misura = veloce(c.mac, pc.ram); return !giudizio(p, p.w, tipicaMac(pc.ram * 1024)).si ? { esito: "no", perche: tr`Non ci sta in ${Math.round(pc.ram)} GB di memoria` } : { esito: c.lento ? "lento" : "si", ...(misura ? { misura } : { perche: calcolato }) }; }
   // La memoria libera adesso dipende dai programmi aperti: conta quella che la scheda ha a riposo.
@@ -100,6 +102,6 @@ export async function resoconto(versione: string): Promise<string> {
     !prova ? tr("Motore: non installato") : prova.bene ? tr`Motore: ${prova.motore}, funziona` : tr`Motore: ${prova.motore}, NON funziona: ${prova.dettaglio}`, ...pc.ostacoli.map(x => tr`Ostacolo: ${x}`), ...pc.avvisi.map(x => tr`Avviso: ${x}`),
     ...(imp.ctx ? [tr`Finestra scelta a mano: ${imp.ctx}`] : []), ...(conRitmo() && imp.ritmo < 100 ? [tr`Ritmo ${imp.ritmo}%: scrive più piano di quanto potrebbe`] : []), ...(imp.extraArgs.length ? [tr`Opzioni aggiunte: ${soloNomi(imp.extraArgs)}`] : []), "", tr("Modelli:"),
     ...catalogo.map(c => { const id = path.basename(c.files[0]).replace(/\.gguf$/i, "").replace(/-00001-of-\d+$/, ""), q = v[id]; return frasi(`${c.name}: ${ESITO[c.qui.esito]}, ${STATO[c.state]}`, q?.write && (q.read ? tr`Qui scrive ${n(q.write)} token/s e legge ${Math.round(q.read)}` : tr`Qui scrive ${n(q.write)} token/s`), g[id] && tr`${nomeMotore(g[id].motore)} si è chiuso ${g[id].volte} volte`); }),
-    ...altri.map(m => { const q = v[m.id], x = giudizioDi(m); return frasi(x ? tr`${m.id}, ${n(m.sizeGB)} GB, non nel catalogo: ${x.testo}` : tr`${m.id}, ${n(m.sizeGB)} GB, non nel catalogo`, q?.write && tr`Qui scrive ${n(q.write)} token/s`); }),
+    ...altri.map(m => { const q = v[m.id], x = giudizioDi(m, riposo); return frasi(x ? tr`${m.id}, ${n(m.sizeGB)} GB, non nel catalogo: ${x.testo}` : tr`${m.id}, ${n(m.sizeGB)} GB, non nel catalogo`, q?.write && tr`Qui scrive ${n(q.write)} token/s`); }),
     ...(([t, l]) => l.length ? ["", t, ...l.map(x => "  " + x.slice(0, 300))] : [])([tr("Ultimi problemi:"), coda("vertex.log", 8)] as [string, string[]]), ...(([t, l]) => l.length ? ["", t, ...l.map(x => "  " + x.slice(0, 300))] : [])([tr("Ultima chiusura improvvisa del motore:"), coda("motore-caduta.log", 12)] as [string, string[]])].join("\n"));
 }

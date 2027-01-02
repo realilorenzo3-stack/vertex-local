@@ -1,8 +1,8 @@
 // Esegue le prove su Vertex o su pi, con lo stesso modello e lo stesso motore.
-// uso: node bench/esegui.mjs vertex|pi [prova,prova…] [--ctx 32768] [--limite 180] [--lingua en]
+// uso: node bench/esegui.mjs vertex|pi [prova,prova…] [--ctx 32768] [--limite 180] [--lingua en]. Per pi: PI_EXE il programma, PI_DIR la sua configurazione, con un fornitore "banco" e un modello "qwen4"
 import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { spawn, execFile } from "node:child_process"; import { INGLESE, PROVE } from "./prove.mjs";
 const [chi = "vertex", scelte = ""] = process.argv.slice(2).filter((a, i, l) => !a.startsWith("--") && !["--ctx", "--limite", "--modello", "--esito", "--lingua"].includes(l[i - 1])), opt = (k, d) => { const i = process.argv.indexOf("--" + k); return i > 0 ? process.argv[i + 1] : d; };
-const LIM = +opt("limite", 180) * 1000, MODEL = opt("modello", "Qwen4-35B-A3B-UD-IQ2_XXS"), B = `http://127.0.0.1:${process.env.VERTEX_PORT || 47900}/api/`, H = { "x-vertex": "1", "content-type": "application/json" };
+const WIN = process.platform === "win32", LIM = +opt("limite", 180) * 1000, MODEL = opt("modello", "Qwen4-35B-A3B-UD-IQ2_XXS"), B = `http://127.0.0.1:${process.env.VERTEX_PORT || 47900}/api/`, H = { "x-vertex": "1", "content-type": "application/json" };
 const vertex = async (dir, chiedi, LIM) => {
   const c = await (await fetch(B + "chats", { method: "POST", headers: H, body: JSON.stringify({ model: MODEL, effort: "minimo", workspace: dir, auto: 2 }) })).json(), out = { testo: "", letti: 0, riusati: 0, scritti: 0, passi: 0, picco: 0, note: [] }, fine = Date.now() + LIM;
   try { for (const text of chiedi) {
@@ -13,9 +13,9 @@ const vertex = async (dir, chiedi, LIM) => {
 };
 const pi = (dir, chiedi, LIM) => new Promise(ok => {
   // Sessione unica per i messaggi successivi; configurazione separata da quella dell'utente.
-  const out = { testo: "", letti: 0, riusati: 0, scritti: 0, passi: 0, picco: 0, note: [] }, exe = path.join(os.homedir(), ".pi", "agent", "bin", "pi.cmd"), fine = Date.now() + LIM, q = [...chiedi]; let primo = true;
-  const giro = () => { if (!q.length) return ok(out); const p = spawn("cmd", ["/c", exe, "--mode", "json", "-p", "--agent-dir", process.env.PI_DIR, "--session-dir", path.join(process.env.PI_DIR, "s", path.basename(dir)), "--provider", "banco", "--model", "qwen4", "--thinking", "off", ...(primo ? [] : ["-c"])], { cwd: dir, windowsHide: true }); primo = false; p.stdin.end(q.shift()); let buf = "";
-    const t = setTimeout(() => { out.note.push("TEMPO SCADUTO"); q.length = 0; execFile("taskkill", ["/PID", String(p.pid), "/T", "/F"], () => {}); }, Math.max(1000, fine - Date.now()));
+  const out = { testo: "", letti: 0, riusati: 0, scritti: 0, passi: 0, picco: 0, note: [] }, exe = process.env.PI_EXE || path.join(os.homedir(), ".pi", "agent", "bin", WIN ? "pi.cmd" : "pi"), fine = Date.now() + LIM, q = [...chiedi]; let primo = true;
+  const giro = () => { if (!q.length) return ok(out); const p = spawn(WIN ? "cmd" : exe, [...(WIN ? ["/c", exe] : []), "--mode", "json", "-p", "--agent-dir", process.env.PI_DIR, "--session-dir", path.join(process.env.PI_DIR, "s", path.basename(dir)), "--provider", "banco", "--model", "qwen4", "--thinking", "off", ...(primo ? [] : ["-c"])], { cwd: dir, windowsHide: true, detached: !WIN }); primo = false; p.stdin.end(q.shift()); let buf = "";
+    const t = setTimeout(() => { out.note.push("TEMPO SCADUTO"); q.length = 0; WIN ? execFile("taskkill", ["/PID", String(p.pid), "/T", "/F"], () => {}) : process.kill(-p.pid, "SIGKILL"); }, Math.max(1000, fine - Date.now()));
     p.stdout.on("data", d => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { let e; try { e = JSON.parse(buf.slice(0, i)); } catch {} buf = buf.slice(i + 1); if (!e) continue; if (e.type === "message_end" && e.message?.role === "assistant") { const u = e.message.usage || {}; out.letti += u.input || 0; out.riusati += u.cacheRead || 0; out.scritti += u.output || 0; out.passi++; out.picco = Math.max(out.picco, (u.input || 0) + (u.cacheRead || 0) + (u.output || 0)); const x = (e.message.content || []).filter(k => k.type === "text").map(k => k.text).join(""); if (x) out.testo = x; if (e.message.errorMessage) out.note.push("ERR " + String(e.message.errorMessage).slice(0, 120)); } if (/compaction/.test(e.type || "") && /end/.test(e.type)) out.note.push("compattazione"); } });
     let err = ""; p.stderr.on("data", d => err += d); p.on("close", c => { clearTimeout(t); if (c && !out.passi) out.note.push("uscita " + c + " " + err.slice(0, 200)); giro(); }); }; giro();
 });

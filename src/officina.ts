@@ -27,7 +27,7 @@ export const PIANO = 3; // valore di chat.auto: il modello può solo leggere e p
 export const fonte = (nome: string, a: any, chat: Chat): string => { try { const m = mcpCall(nome, a, attivi(chat)); if (m) return tr`una risposta di ${m.server}`; } catch {} return nome === "run" ? tr("ciò che ha scritto un comando") : nome === "search" ? tr("un file trovato cercando") : nome === "web_search" ? tr("un risultato della ricerca sul web") : String(a?.path || a?.url || nome); };
 export const SOSPETTO = (dove: string) => tr`In ${dove} ci sono frasi che sembrano ordini per il modello. Gli ho detto di non eseguirle: controlla quello che fa.`;
 /** Quanto può essere lungo l'esito di uno strumento: dipende dalla finestra e dalla velocità di lettura misurata (circa 6 secondi). */
-export const toolChars = (finestra = engine.ctx) => Math.floor(Math.min(16000, finestra * 0.3, Math.max(4000, (engine.speed.read || 600) * 6 * 3.2)));
+export const toolChars = (finestra = engine.ampia) => Math.floor(Math.min(16000, finestra * 0.3, Math.max(4000, (engine.speed.read || 600) * 6 * 3.2)));
 
 /** Dentro .git ci sono script che Git avvia da solo: scriverci equivale a eseguire un comando, quindi si chiede anche con "File senza chiedere". */
 const NEL_GIT = /(^|[\\/])(\.git|git~\d)[. ]*([\\/]|$)/i;

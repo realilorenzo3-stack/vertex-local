@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DIRS, loadSettings } from "./config.ts";
 import { tr } from "./lingua.ts";
+import { sistema } from "./sistema/index.ts";
 
 export interface Model {
   id: string; name: string; engine: "llama" | "strata" | "lmstudio" | "server"; path: string;
@@ -10,7 +11,7 @@ export interface Model {
   ternario?: boolean;    // pesi a tre valori (Bonsai): solo il nostro motore li calcola sulla scheda
   engram?: boolean;      // tabella n-gram da tenere su disco (Qwen4)
   moe?: boolean;         // a esperti: quelli usati spesso stanno in VRAM, gli altri in RAM
-  bozza?: string;        // modello piccolo che propone le parole a questo, se è denso e più grande della VRAM
+  bozza?: string;        // modello piccolo che propone le parole a questo: su Windows se è denso e più grande della VRAM, sui Mac vedi A_PARTE in piano.ts
   own?: boolean;         // scaricato da Vertex: si può eliminare da qui
   aggiunto?: string;     // scelto dall'utente con "Aggiungi un modello": il percorso del file, che resta dov'è
   where?: string;        // programma che ha scaricato il file, se non è Vertex
@@ -20,8 +21,9 @@ export interface Model {
 /** MB della memoria del contesto, a 8 bit oltre 32768 o se kv8. ub: gli strati a finestra scorrevole tengono la finestra più un blocco di lettura. */
 export const kvMB = (w: Weights, ctx: number, ub = 4096, kv8 = false) => (w.kvPerToken * ctx / 2 ** 20 + w.kvFixed * (w.win ? (w.win + ub) / (w.win + 4096) : 1)) * (kv8 || ctx > 32768 ? 0.54 : 1);
 /** Peso in MB per gruppo di tensori: serve a dividere il modello tra VRAM, RAM e disco. win: token della finestra scorrevole, se c'è (kvFixed la conta con blocchi da 4096). bozza: il modello piccolo, quando il file non c'è ancora.
- *  otto: gli esperti che servono per 8 token, uno strato per ogni grandezza. Con meno posto il motore non li cerca più mentre la scheda calcola, e scrive a metà velocità (misurato con Nemotron). */
-export interface Weights { experts: number; lazy: number; rest: number; kvPerToken: number; kvFixed: number; win?: number; head?: number; mtp?: number; emb?: number; ffn?: number[]; bozza?: number; otto?: number }
+ *  otto: gli esperti che servono per 8 token, uno strato per ogni grandezza. Con meno posto il motore non li cerca più mentre la scheda calcola, e scrive a metà velocità (misurato con Nemotron).
+ *  strati: quanti strati hanno esperti, senza quello delle bozze. fuori: gli esperti di quello. leggeri: quanti MB ne restano portandoli a 2 bit in memoria. vaglio: i MB della copia a 2 bit della matrice del vocabolario (vedi Piano). */
+export interface Weights { experts: number; lazy: number; rest: number; kvPerToken: number; kvFixed: number; win?: number; head?: number; mtp?: number; emb?: number; ffn?: number[]; bozza?: number; strati?: number; fuori?: number; leggeri?: number; vaglio?: number; otto?: number }
 
 /** Legge solo i metadati di un GGUF (bastano i primi MB). Con "sizes" somma anche il peso dei tensori. */
 export function readGguf(file: string, sizes?: Map<string, number>): Record<string, any> {
@@ -56,7 +58,7 @@ export function readGguf(file: string, sizes?: Map<string, number>): Record<stri
     for (let i = 0; i < n; i++) { const k = str(), v = val(u32()); if (v !== undefined) out[k] = v; }
     if (sizes) {
       // La dimensione di un tensore è la distanza dal successivo: così non serve conoscere i formati.
-      const t: { n: string; o: number }[] = []; for (let i = 0; i < nt; i++) { const name = str(), d = u32(); for (let k = 0; k < d; k++) u64(); u32(); t.push({ n: name, o: u64() }); }
+      const t: { n: string; o: number }[] = []; for (let i = 0; i < nt; i++) { const name = str(), d = u32(); for (let k = 0; k < d; k++) { const x = u64(); if (k === 1 && name === "output.weight") out["vertex.parole"] = x; } u32(); t.push({ n: name, o: u64() }); }
       const al = Number(out["general.alignment"]) || 32, data = Math.ceil((base + pos) / al) * al, end = fs.fstatSync(fd).size - data;
       t.sort((a, b) => a.o - b.o).forEach((x, i) => sizes.set(x.n, (t[i + 1]?.o ?? end) - x.o));
     }
@@ -69,7 +71,7 @@ const weighed = new Map<string, Weights>();
 export function weigh(m: Pick<Model, "path">): Weights {
   const hit = weighed.get(m.path); if (hit) return hit;
   const n = +(/-00001-of-(\d{5})\.gguf$/i.exec(m.path)?.[1] || 1), sizes = new Map<string, number>(); let kv: Record<string, any> = {};
-  for (let i = 1; i <= n; i++) { const one = new Map<string, number>(), k = readGguf(n > 1 ? m.path.replace(/-00001-of-/, `-${String(i).padStart(5, "0")}-of-`) : m.path, one); if (i === 1) kv = k; for (const [a, b] of one) sizes.set(a, b); }
+  for (let i = 1; i <= n; i++) { const one = new Map<string, number>(), k = readGguf(n > 1 ? m.path.replace(/-00001-of-/, `-${String(i).padStart(5, "0")}-of-`) : m.path, one); if (i === 1) kv = k; kv["vertex.parole"] ||= k["vertex.parole"]; for (const [a, b] of one) sizes.set(a, b); }
   // "head": i pesi fuori dai livelli che stanno sempre sulla scheda. La tabella delle parole resta in RAM. "mtp": lo strato che propone le parole
   // successive, usato solo con le bozze. "ffn": la parte di ogni livello che può calcolare anche il processore.
   const w: Weights = { experts: 0, lazy: 0, rest: 0, kvPerToken: 0, kvFixed: 0, head: 0, mtp: 0, emb: 0, ffn: [] }; let attn = 0;
@@ -84,7 +86,9 @@ export function weigh(m: Pick<Model, "path">): Weights {
   const loop = (k: string) => Number(kv[`${a}.loop.${k}`]) || 0, times = (i: number) => i >= loop("start") && i < loop("end") ? Math.max(1, loop("count")) : 1;
   let grow = 0, fixed = 0; for (let i = 0; i < blocks; i++) { const slides = !!win && (Array.isArray(pat) ? !!at(pat, i) : (i + 1) % (Number(pat) > 1 ? Number(pat) : 6) !== 0), one = at(heads, i) * (slides ? avg(g("key_length_swa")) || dim : dim) * 4 * times(i); if (slides) fixed += one; else grow += one; }
   const part = attn && blocks ? Math.min(1, attn / blocks) : 1; w.kvPerToken = grow * part; w.kvFixed = fixed * part * (win + 4096) / 2 ** 20; if (fixed) w.win = win;
-  const max = (v: any) => Math.max(0, ...[v].flat().map(Number)), quanti = max(kv[a + ".expert_count"]), usati = max(kv[a + ".expert_used_count"]), strato = new Map<number, number>(); for (const [t, b] of sizes) if (/_exps\./.test(t)) strato.set(di(t), (strato.get(di(t)) || 0) + b);
+  const max = (v: any) => Math.max(0, ...[v].flat().map(Number)), quanti = max(kv[a + ".expert_count"]), usati = max(kv[a + ".expert_used_count"]), strato = new Map<number, number>(); for (const [t, b] of sizes) if (/_exps\./.test(t)) strato.set(di(t), (strato.get(di(t)) || 0) + b); w.strati = [...strato.keys()].filter(i => !mtp.has(i)).length; w.fuori = [...strato].reduce((s, [i, b]) => s + (mtp.has(i) ? b : 0), 0) / 2 ** 20;
+  if (w.fuori) w.leggeri = Math.min(w.fuori, [...mtp].length * quanti * 3 * avg(kv[a + ".embedding_length"]) * max(kv[a + ".expert_feed_forward_length"]) * 2.625 / 8 / 2 ** 20);
+  if (avg(kv[a + ".embedding_length"]) === 2048) w.vaglio = (Number(kv["vertex.parole"]) || 0) * (2048 / 4 + 4) / 2 ** 20;
   if (quanti && usati) w.otto = [...new Set(strato.values())].reduce((s, b) => s + b / quanti * Math.min(quanti, 8 * usati + 1), 0) / 2 ** 20; weighed.set(m.path, w); return w;
 }
 
@@ -133,19 +137,19 @@ function doppioni(l: Model[], quando: Map<string, number>): Model[] {
 }
 /** File che da soli non fanno niente: la parte per le immagini e le bozze. */
 export const ACCOMPAGNA = /mmproj|^mtp-|dflash|dspark/i;
-/** I modelli di bozze stanno accanto a quello grande (DFlash) o nella sua cartella "bozze". Da soli non si propongono. */
-const BOZZE = /[\\/]bozze[\\/][^\\/]+$/;
+/** I modelli di bozze stanno accanto a quello grande (DFlash, e sui Mac anche gli "mtp-") o nella sua cartella "bozze". Da soli non si propongono. */
+const ACCANTO = sistema.unificata ? /dflash|^mtp-/i : /dflash/i, BOZZE = /[\\/]bozze[\\/][^\\/]+$/;
 const pulito = (x: string) => x.toLowerCase().replace(/[^a-z0-9]/g, "");
 /** I file che possono accompagnare un modello scelto a mano: le sue parti, la parte per le immagini, le bozze.
  *  La sua cartella può essere Download, con dentro di tutto: lì un file vale solo se è chiaro che è suo. Se non è chiaro si resta senza immagini, che è meglio di immagini lette a caso. */
 function vicini(f: string): string[] {
   const dir = path.dirname(f), nome = nomeFile(f), tutti = walk(dir, 0), parti = tutti.filter(x => nomeFile(x.replace(/-\d{5}(-of-\d{5}\.gguf)$/i, "-00001$1")) === nome), testa = (x: string) => { try { return ggufMeta(x, fs.statSync(x).mtimeMs); } catch { return {}; } };
   const soci = tutti.filter(x => ACCOMPAGNA.test(path.basename(x))), mio = testa(f), solo = tutti.length === parti.length + soci.length, chiamato = pulito(String(mio["general.name"] || "")), largo = mio[mio["general.architecture"] + ".embedding_length"];
-  const suo = (x: string) => { const n = pulito(path.basename(x).replace(/\.gguf$/i, "").replace(/mmproj|dflash\d*|\b(b?f\d\d|i?q\d\w*)\b/gi, "")); return solo || n.length > 5 && pulito(nome).startsWith(n) || chiamato.length > 3 && pulito(String(testa(x)["general.name"] || "")) === chiamato; };
+  const suo = (x: string) => { const n = pulito(path.basename(x).replace(/\.gguf$/i, "").replace(/^mtp-|mmproj|dflash\d*|\b(b?f\d\d|i?q\d\w*)\b/gi, "")); return solo || n.length > 5 && pulito(nome).startsWith(n) || chiamato.length > 3 && pulito(String(testa(x)["general.name"] || "")) === chiamato; };
   const voto = (x: string) => /(^|[-_.])F16/i.test(path.basename(x)) ? 2 : /BF16/i.test(path.basename(x)) ? 1 : 0;
   // Le immagini arrivano al modello come numeri: se non sono quanti ne aspetta, quel file è di un altro.
   const vista = soci.filter(x => /mmproj/i.test(path.basename(x)) && suo(x) && [undefined, largo].includes(testa(x)["clip.vision.projection_dim"])).sort((a, b) => voto(b) - voto(a));
-  return [...parti, ...vista, ...soci.filter(x => /dflash/i.test(path.basename(x)) && suo(x)), ...(solo ? walk(path.join(dir, "bozze"), 0) : [])];
+  return [...parti, ...vista, ...soci.filter(x => ACCANTO.test(path.basename(x)) && suo(x)), ...(solo ? walk(path.join(dir, "bozze"), 0) : [])];
 }
 export function listModels(): Model[] {
   const out: Model[] = [], visti = new Set<string>(), quando = new Map<string, number>();
@@ -158,8 +162,8 @@ export function listModels(): Model[] {
       if (ACCOMPAGNA.test(b) || BOZZE.test(f) || /-0000[2-9]-of-|-000[1-9]\d-of-/.test(b) || parteDi(b)?.coda) continue; // con un nome cambiato il motore non trova le altre parti
       if (visti.has(f)) continue; visti.add(f); const id = nomeFile(f);
       const mm = files.find(x => path.dirname(x) === path.dirname(f) && /mmproj/i.test(path.basename(x)));
-      const st = fs.statSync(f), m = ggufMeta(f, st.mtimeMs), arch = m["general.architecture"], moe = Number(m[arch + ".expert_count"]) > 0 || undefined; if (arch === "dflash" || arch === "clip") continue;
-      const dir = path.dirname(f), bozza = moe ? undefined : files.find(x => path.dirname(x) === dir && /dflash/i.test(path.basename(x))) || files.find(x => path.dirname(x) === path.join(dir, "bozze"));
+      const st = fs.statSync(f), m = ggufMeta(f, st.mtimeMs), arch = m["general.architecture"], moe = Number(m[arch + ".expert_count"]) > 0 || undefined; if (["dflash", "clip", "gemma4-assistant"].includes(String(arch))) continue;
+      const dir = path.dirname(f), bozza = moe && !sistema.unificata ? undefined : files.find(x => path.dirname(x) === dir && ACCANTO.test(path.basename(x))) || files.find(x => path.dirname(x) === path.join(dir, "bozze"));
       const parts = files.filter(x => x !== f && path.dirname(x) === path.dirname(f) && /-\d{5}-of-\d{5}\.gguf$/i.test(x) && path.basename(x).startsWith(id + "-"));
       const want = +(/-of-(\d{5})\.gguf$/i.exec(f)?.[1] || 1); if (parts.length + 1 < want) continue; // download incompleto
       const bytes = [f, ...parts].reduce((s, x) => s + fs.statSync(x).size, 0); quando.set(f, da ?? st.mtimeMs); quando.set(f + "|peso", bytes);

@@ -2,6 +2,8 @@
 
 **Obiettivo:** far girare modelli a esperti più grandi della memoria su qualsiasi Mac con processore Apple, da 8 GB in su, con la qualità intatta. I due modelli di riferimento sono Qwen4 35B A3B e Inkling 2 Mini. Le scelte che cambiano le risposte si propongono all'utente, spente, con la perdita misurata.
 
+**Dall'1/1/2027 il programma vuole il motore `vertex-7`** (vedi "Motore `vertex-7`"). Su un Mac che ne ha uno più vecchio va compilato (`motore/macos/compila.sh`), altrimenti si usa quello ufficiale. Il 6 e il 7 sono stati fatti e provati su un Mac mini M4 da 16 GB, dove Qwen4 scrive a 59 token/s (vedi "Motore `vertex-6`"). **Sul MacBook M2 non è ancora stato provato.**
+
 **Stato (`vertex-5`, cioè il motore 4 con i nomi nuovi), su un MacBook Air M2 da 8 GB:** Qwen4 scrive a **15 token/s** (9,4 con il motore ufficiale), legge fino a 200 token/s e ha una finestra da 32.768 token. Le risposte sono le stesse del motore ufficiale. Inkling scrive a **7,5 token/s** (2,4 con il motore ufficiale) e legge a 60-80, con una finestra da 16.384. Qualità pari all'ufficiale. Serve anche ogni altro modello a esperti che llama.cpp conosce, con un piano calcolato sul momento (vedi "Qualsiasi modello, qualsiasi Mac"). Il motore compilato funziona su tutti i Mac da M1 in su, ma **è stato provato solo su questo**.
 
 | Cosa | Comando |
@@ -128,7 +130,7 @@ Stesso Mac, temperatura 0, blocchi da 512, lettura diretta dal disco. Inkling è
 È arrotondamento e non perdita: la probabilità data alla parola giusta cambia in media di −0,013% ± 0,023%, e il calcolo isolato differisce dal riferimento del processore di 4 miliardesimi, come quelli ufficiali. `-fa off` torna alla strada originale, con 1,2 GB in più di memoria di lavoro.
 
 ## La modifica
-`vertex.patch`, per llama.cpp b13718, circa 1.340 righe aggiunte in 23 file.
+`vertex.patch`, per llama.cpp b13718, con il motore 7 circa 5.950 righe aggiunte in 54 file, prove comprese.
 
 | Parte | Cosa fa | Effetto |
 |---|---|---|
@@ -229,7 +231,7 @@ Con le stesse opzioni i testi sono identici, anche ripetendo la prova. Con la sc
 
 | Modello | 8 GB | 16 GB | 24 GB | 32 GB | 48 GB | 64 GB | 128 GB |
 |---|---|---|---|---|---|---|---|
-| Qwen4 35B `IQ2_XXS`, 23 GB su disco | 32k, 11% | 128k, 72% | 128k, tutto | tutto | tutto | tutto | tutto |
+| Qwen4 35B `IQ2_XXS`, 23 GB su disco | 32k, 11% | **32k, tutto** (misurato, vedi sotto) | 128k, tutto | tutto | tutto | tutto | tutto |
 | Qwen4 35B `Q4_K_XL` | no | 32k, 32% | 128k, 50% | 128k, 76% | tutto | tutto | tutto |
 | Inkling 2 Mini `Q2_K_XL` | 16k, 23% | 64k, tutto | tutto | tutto | tutto | tutto | tutto |
 | Inkling 2 Mini `Q4_K_XL` | 8k, 10% | 32k, 48% | 64k, 69% | tutto | tutto | tutto | tutto |
@@ -254,6 +256,118 @@ I modelli sono di `unsloth` su Hugging Face, tranne Granite e Nemotron. "No": no
 
 **Prove sulle altre strutture.** Con modelli minuscoli a pesi casuali, il motore con gli esperti sul disco è stato confrontato con il processore su circa 30 strutture a esperti di llama.cpp: 28 passano tutto. `gpt-oss` e `qwen3next` superano la soglia solo nella riga "tutto sulla scheda", con gli stessi identici numeri del motore originale: è arrotondamento, non una nostra modifica. Il confronto non copre `granitehybrid` e `nemotron_h_moe` (il primo è stato provato con un modello vero, qui sopra). `compila.sh` ne ripete tre a ogni compilazione. Per tutte: `VERTEX_TEST_TUTTI=1`.
 
+### Da 16 GB in su: tutto in memoria, o quasi (31/12/2026)
+Un tester con un Mac mini M4 da 16 GB aveva 20 token/s con Qwen4. Riprodotto su un Mac mini uguale, preso in affitto: 21. La causa non era il disco né la finestra: **ogni strato con gli esperti sul disco ferma la scheda per circa 0,4 ms anche quando li trova già pronti**, e Qwen4 di strati ne ha 40. La correzione qui sotto è tutta in `src/`, con il motore `vertex-5`; il motore nuovo è nella sezione dopo.
+
+1. **Il limite vero lo dice Metal** (`recommendedMaxWorkingSetSize`): 12.124 MB su questo Mac, non i due terzi della memoria (10.922) che usavamo. Con quello Qwen4 ci sta tutto: 11.296 MB con finestra da 32.768 e contesto a 8 bit.
+2. **Quel limite è di tutti i programmi.** `ioreg -c IOAccelerator`, voce `In use system memory`, dice in 13 ms quanto è occupato. Il contatore si ferma a circa 12.108.
+3. **La via di mezzo** (`misto` in `unica.ts`), quando tutto non ci sta: i primi strati leggono dal disco (`-ncmoe N`), gli altri restano fissi. Vale per Qwen4 se in memoria ce n'è almeno metà. Con Gemma 4 26B è peggio (18,5 invece di 23,3): lì non si usa.
+4. **Se un altro programma prende la memoria grafica**, prima la scheda rallenta e poi il calcolo fallisce con "Compute error". Se una risposta è stata più lenta del solito Vertex guarda il contatore: se è al limite riapre il modello più piccolo, in 2-3 secondi, e la chat passa a quello nuovo senza rileggerla. Se il calcolo fallisce a metà risposta la risposta riparte da sola.
+5. **macOS restituisce la memoria di un processo chiuso dopo 0,3 secondi.** Vertex la misurava subito, e il modello aperto dopo un altro partiva con metà memoria. Misurato qui, ma il codice è lo stesso per tutti i Mac: succedeva a ogni cambio di modello, prima foto o finestra allargata. Ora aspetta mezzo secondo.
+
+| Qwen4 `IQ2_XXS`, M4 da 16 GB | Codice | Italiano | Lettura |
+|---|---|---|---|
+| 1.0.1, automatico (finestra 131.072, 5.354 MB di esperti) | 21,0 | 21,7 | 285/s |
+| **Tutto in memoria, finestra 32.768** | **33,1** | **33,1** | 301/s |
+| Tutto in memoria, 65.536 (senza margine per altri programmi) | 32,6 | 32,8 | 284/s |
+
+| Esperti in memoria | Tutti gli strati dal disco | Via di mezzo |
+|---|---|---|
+| 7.950 MB | 17,7 e 18,4 | 29,5 e 29,8 (8 strati dal disco) |
+| 7.000 MB | | 28,7 e 28,8 (13) |
+| 6.000 MB | | 26,7 e 26,9 (20) |
+| 5.350 MB | 21,6 e 22,0 | 23,3 e 23,7 (26) |
+| 4.000 MB | 21,1 e 21,5 | 21,9 e 22,4 (34) |
+
+| Memoria grafica presa da un altro programma, con Qwen4 tutto in memoria | In uso | Scrittura |
+|---|---|---|
+| 0 | 11.626 MB | 33,1 |
+| 300 MB | 11.970 | 33,2 |
+| 600 MB | 12.108 | 23,1 |
+| 900 MB | 12.112 | 18,6 |
+| 1.200 MB | | errore |
+
+- I testi sono identici in tutte le prove, swap a zero. Gli altri modelli su questo Mac: Inkling 2 Mini 21 token/s (tutto in memoria, finestra 65.536), Gemma 4 26B 21-22 (59% degli esperti, finestra 32.768; con 131.072 erano 19,5-20,4).
+- **La finestra automatica parte da 32.768** e cresce quando serve: tutto in memoria vale più di una finestra enorme. Con un documento da 80.000 token passa a 98.304 e scrive a 26.
+- **Le bozze** (`--spec-type draft-mtp`), che qui sembravano non starci, ci stanno dal motore 6: vedi sotto.
+- **Sugli 8 GB non cambia niente**, a parte il punto 5: le regole nuove partono da 12 GB di memoria.
+
+### Motore `vertex-6`: da 33 a 60 token/s (31/12/2026)
+L'obiettivo dell'utente era 50 token/s con Qwen4 35B sul Mac mini M4 da 16 GB. **Media di sei domande: 59 token/s**, con le stesse parole di prima, lettera per lettera, a temperatura zero. Attraverso l'app, con le impostazioni di tutti i giorni (temperatura 0,7): 59,5 su 8.090 token, da 44 di una mail breve a 69 di una pagina HTML.
+
+| Qwen4 `IQ2_XXS`, M4 da 16 GB, finestra 16.384 | Media | Codice | Italiano | Consigli | Inglese | Ragionamento | Python |
+|---|---|---|---|---|---|---|---|
+| Motore 5, tutto in memoria | 33 | 33,1 | 33,1 | | | | |
+| Motore 6, senza bozze | 38,1 | 37,9 | 38,1 | 38,0 | 37,9 | 37,8 | 38,0 |
+| Motore 6, con le bozze | 56,8 | 59,7 | 45,7 | 51,6 | 55,6 | 67,3 | 65,3 |
+| **Motore 6, con le bozze e il vaglio** | **59,1** | **62,1** | **48,6** | **53,8** | **57,9** | **69,0** | **67,0** |
+
+Altre lingue: russo 50, cinese 51, arabo 52, giapponese 54, tedesco 46, spagnolo 47. **La prosa in italiano da sola resta poco sotto i 50**: le bozze indovinano meno parole che nel codice (79 su 138 invece di 117 su 145).
+
+Come ci si è arrivati, dal guadagno più grande:
+1. **Le bozze.** L'ultimo strato di Qwen4 sa proporre le parole dopo. Il modello intero ne verifica fino a tre in un passaggio solo, e tiene quelle che avrebbe scritto lui. Conviene solo se leggere i pesi per quattro parole costa poco più che per una: per questo i nuclei nuovi (`kernel_mul_mv_colonne`) leggono ogni riga una volta e la moltiplicano per 1-4 colonne. Serve la scheda di M3 o successiva; su M1 e M2 le bozze restano spente.
+2. **La memoria per farcele stare.** Metal divideva il file in due viste sovrapposte e contava 333 MB due volte: ora si taglia fra un tensore e l'altro. Lo strato delle bozze, se non avanza posto, si porta a 2 bit mentre si carica: 180 MB in meno, il modello si apre in 4 secondi invece di uno e mezzo. Su 16 GB succede quasi sempre: al limite bastavano 300 MB presi da un altro programma per scendere da 48 a 38. Quello strato propone soltanto: non decide le parole.
+3. **Il vaglio** (`VERTEX_VAGLIO=1`, 122 MB). La matrice che dà un punteggio alle 248.320 parole pesa a ogni passaggio. Una sua copia a 2 bit fa una stima, e il valore esatto si calcola solo per le 4.096 parole migliori: 1,5 ms invece di 3,4. Su 1.417 posizioni vere in sei lingue, delle prime 20 parole non se n'è persa nessuna già ricalcolandone 2.048. Vale quando si sceglie fra le prime 64 parole al massimo, come fa Vertex; negli altri casi si fa il conto intero.
+4. **La convoluzione di Qwen4 in un'operazione sola** invece di sei (`vertex_conv`): 5%.
+5. **La lettura delle parole verificate insieme alla bozza dopo** (`rimanda`): da 1 a 3%.
+6. **Le righe della tabella su disco chieste in anticipo** (`llama_prevedi_token`): 1%, di più quando sono fredde.
+7. **La scelta fra le prime parole senza ordinarle tutte**: mezzo punto.
+
+- **Che cosa costa**: la finestra comincia da 16.384 invece di 32.768. Quando la chat la riempie Vertex riapre il modello in quella da 32.768, con il contesto a 8 bit e sempre con le bozze: qualche secondo, senza rileggere la chat. Solo se nemmeno lì ci stanno si continua senza, a 34-38 token/s, e in una chat corta si torna indietro dopo un minuto.
+- **Con altri programmi aperti** (`interaMac`, dai 12 GB in su): la loro memoria conta per il 40%, perché macOS la comprime circa due volte e mezzo. Qwen4, finestra 16.384, temperatura zero:
+
+| Aperti insieme a Vertex | Prima | Ora | Spostati su disco all'apertura | Gli altri programmi |
+|---|---|---|---|---|
+| Safari, sette schede e un video (3,8 GB) | 22,8 di media | **54,5** di media | 0,1 GB | fluidi |
+| Safari fermo e 2.500 MB, un quarto in uso | | 43-45 nella prosa | 0,1-0,4 GB | fluidi |
+| Safari fermo e 5.500 MB, un quarto in uso | | 42-44 nella prosa | 1,6-1,8 GB | da 0,2 a 0,3 secondi a giro |
+| Safari fermo e 2.300 MB che non si comprimono, tutti in uso | | 41, poi 26 | 1,5 GB, poi niente | in affanno per due risposte, poi fluidi |
+
+  Nell'ultimo caso la velocità del modello non cala, a bloccarsi sono gli altri: lo si vede solo dai dati che macOS riprende dal disco (`rientri`), 164 MB al secondo contro i 10 di quando va tutto bene. Oltre gli 80 per due risposte di fila il modello lascia 2 GB.
+- **I macOS più vecchi**: i calcoli per la scheda li traduce il sistema al primo avvio, e una funzione troppo nuova fermerebbe ogni modello. `lingua.m` lo controlla senza avere un Mac vecchio; lo fa anche il flusso "motore per Mac" su GitHub.
+- **Le chat lunghe**: con 22.000 token di contesto si scrive a **48 token/s** invece di 34, con lo stesso testo che si avrebbe senza bozze.
+- **La memoria di una chat passa da un formato all'altro.** Dal motore 6 quella salvata a 16 bit si riprende a 8, e il contrario: 5.500 token in un terzo di secondo invece di 25. A 8 bit chiavi e valori sono anche ruotati (Walsh-Hadamard), tranne quelli dell'indice di Qwen4: dimenticarlo dava risposte sensate ma con una divergenza venti volte più alta. Per ricontrollare: le probabilità delle prime parole dopo una ripresa devono distare da quelle lette da zero quanto 8 bit dista da 16, circa 0,005.
+- **Con e senza bozze** la memoria ha la stessa forma solo se c'è `VERTEX_RIPRENDI=3` in tutti e due i motori.
+- **Le bozze sono al massimo tre.** Con quattro i calcoli prendono un'altra strada e qualche parola cambia.
+- **Quanto resta da guadagnare**: poco. I calcoli principali leggono i pesi a 77-95 GB/s, e la memoria di questo Mac ne dà circa 100. Da qui in poi servono pesi più piccoli o più bozze indovinate, non codice più veloce.
+- **Spegnere un pezzo per volta**, per capire un difetto: `VERTEX_CONV=0`, `VERTEX_RIMANDA=0`, `VERTEX_PREVEDI=0`, `VERTEX_SCELTA=0`. Il vaglio è spento se non lo si chiede con `VERTEX_VAGLIO=1`.
+- **Provato e scartato**, perché non dava niente: i pesi delle porte degli esperti in BF16, un'attesa attiva al posto dell'evento fra processore e scheda, tenere i pesi "residenti".
+- **Non provato**: M3 e M5, e i Mac con più memoria. Su M1 e M2 le bozze e il vaglio non si accendono: il motore 6 lì dà solo i 333 MB in meno e la convoluzione unita.
+
+### Motore `vertex-7`: veloci anche gli altri modelli, e le chat lunghe (1/1/2027)
+L'utente voleva due cose: la velocità di Qwen4 anche con gli altri modelli, e niente crollo quando la chat cresce. Tutto misurato sul Mac mini M4 da 16 GB, temperatura zero, finestra 32.768, con 200 token di codice e 200 di prosa per volta.
+
+| Token/s, codice e prosa | llama.cpp ufficiale, regolato | Motore 6, chat corta | Motore 7, chat corta | 8.000 token nella chat | 30.000 token |
+|---|---|---|---|---|---|
+| Qwen4 35B `IQ2_XXS` | 44 e 32 | 62 e 49 | **63 e 47** | **58 e 46** | **52 e 43** |
+| Gemma 4 26B `Q2_K_XL` | 39 e 33 | 36 e 35 | **52 e 42** | **49 e 37** | **37 e 34** (erano 28 e 27) |
+| Inkling 2 Mini `Q2_K_XL` | 20 e 20 | 29 e 29 | **42 e 36** | **35 e 32** | **33 e 30** |
+| Gemma 4 12B QAT `Q4_0` | 40 e 25 | 14 e 14 | **36 e 25** | **35 e 23** | **21 e 21** (erano 17 e 17) |
+
+La colonna di llama.cpp viene dal confronto del 2/1/2027, con le impostazioni più veloci trovate e le stesse bozze. Senza bozze fa 25 con Qwen4, 23 con Gemma 26B, 14 con Gemma 12B. Con Inkling, di serie, finisce la memoria e scende a 7: servono blocchi da 128.
+
+Che cosa è cambiato, dal guadagno più grande:
+1. **Un modello piccolo che propone le parole anche agli altri.** Inkling e Gemma non hanno, come Qwen4, uno strato fatto apposta: lo tengono in un file accanto, da 0,25 a 0,54 GB, che Vertex scarica insieme al modello (`A_PARTE` in `src/backends/piano.ts`). Il modello intero decide sempre. **Le parole però non sono sempre le stesse**: verificarne più di una per volta cambia l'ultima cifra dei conti, e dove due parole erano quasi pari può vincere l'altra. Succede anche al motore ufficiale se si cambia il blocco di lettura. Con Qwen4 invece restano identiche.
+2. **L'attenzione delle chat lunghe** (`kernel_vertex_attn_*` in `fa_vec_f16.metal`). Più teste e più parole in verifica guardano la stessa memoria della chat: prima ognuna la rileggeva, ora si legge una volta per tutte. Con 30.000 token uno strato globale di Gemma 26B passa da 6,3 a 2,1 millisecondi per cinque parole. Vale con il contesto a 16 e a 8 bit: a 8 bit, che serve per le finestre oltre 32.768, il guadagno è anche più grande (da 8,2 a 2,2 millisecondi), perché prima ogni testa riconvertiva gli stessi numeri. I pezzi di chat che nessuna parola può guardare si saltano. Si spegne con `VERTEX_DENSA=0`, oppure con `VERTEX_FA_SERIE=1` che torna ai calcoli di serie.
+3. **Lo stesso per l'attenzione sparsa di Qwen4**, che ora fa leggere a otto teste le stesse righe una volta sola.
+4. **La lettura**: il blocco dopo si prepara mentre la scheda calcola quello prima (Qwen4 da 250 a 312 token/s), e oltre 3.000 token nella chat anche leggendo le teste condividono la memoria (Gemma 26B da 215 a 240, Gemma 12B da 98 a 105). Il 2/1/2027 altri due ritocchi, a risposte identiche (divergenza 0,000000 con Qwen4, Gemma 26B e Inkling):
+   - **Gli esperti senza matrici vuote** (`sg_meta` in `mul_mm.metal`). In un blocco da 512 a ogni esperto toccano in media 16 o 32 token, e l'ultima matrice 8x8 era spesso vuota ma si calcolava lo stesso. Il calcolo degli esperti scende dell'11% con 256 esperti e del 6% con 128.
+   - **Lo strato delle bozze legge solo gli ultimi 512 token** di un testo lungo (`accoda` in `speculative.cpp`): il resto l'ha già letto il modello, e le righe che gli passa lo riassumono. Le bozze indovinate restano le stesse, circa 2,64 parole a giro sul codice e 1,56 nella prosa, sia leggendone 256, sia 1.024, sia tutto. `VERTEX_CODA=0` torna a leggere tutto.
+   - In tutto Qwen4 a 16.000 token legge a **318 token/s** invece di circa 300. Con gli altri l'effetto è minimo: Inkling da 195 a 198, Gemma 26B uguale (345 e 340). Lì le bozze in lettura non costavano nulla.
+
+5. **I pesi a tre valori di Bonsai 27B**, che su Metal non si calcolavano (`kernel_mul_mv_ptq1_0_*`, `kernel_mul_mm_ptq1_0_*`). Ricavati dal codice di PrismML (licenza MIT) e riscritti per leggere i pesi una volta sola anche per due, tre o quattro parole. Bonsai scrive a 14,7 token/s da solo e a **17,7 sul codice e 16,8 nella prosa** con una bozza per volta; con due scende a 16,2 e 15,7. Legge a 54 token/s. Qui il limite è il calcolo e non la memoria: il Mac resta tra quattro e sei volte più lento di una RTX 5060, e nel catalogo Bonsai sta fra i modelli lenti. 94 prove su 94 uguali al processore. Le regolazioni `VERTEX_TERNARI_R` e `VERTEX_TERNARI_G` servono solo a misurare.
+
+- **Oltre 30.000 token**, finestra da 65.536 e contesto a 8 bit: Gemma 4 26B con 46.500 token nella chat scrive a 34 e 31 (prima circa 20), Inkling con 45.000 a 31 e 31.
+- **La finestra si allarga senza perdere le bozze**: con Qwen4 e Inkling fino a 98.304 token. Gli esperti dei primi strati si leggono dal disco. Qwen4 con 65.000 token nella chat scrive a 45 sul codice e 37 sulla prosa; prima, senza bozze, a 26.
+- **La qualità**, confronto con i calcoli di serie su sei pezzi di testo: Inkling e Gemma 26B con blocchi da 512, divergenza 0,000000. Dove le cifre si muovono (verifica di poche parole, finestre oltre 3.000 token) si muovono quanto quelle di serie quando si cambia il blocco: Inkling 0,0020 contro 0,0019, Gemma 26B 0,143 contro 0,143 e, con 8.192 token, 0,042 contro 0,085. Qwen4 0,0012, perplessità 5,688 contro 5,692.
+- **Perché Inkling guadagna meno**: il 62% di ogni passaggio è lettura dei pesi degli esperti, già al limite della memoria di questo Mac. Il resto è la matrice del vocabolario. Estendere il vaglio anche a lui darebbe circa il 4%: non fatto.
+- **Provato e scartato in lettura** (2/1/2027). Sotto i 4.500 token il calcolo normale dell'attenzione di Qwen4 è più veloce di quello a righe scelte (8,0 contro 15,4 millisecondi a 2.300 token), ma è meno preciso: divergenza 0,0015 e stessa parola più probabile nel 98,6% dei casi, contro 0,000000. Per un 3% non vale. Far leggere insieme quattro token vicini: scelgono righe troppo diverse (l'unione è 1,5 volte più grande), il guadagno previsto è del 3%. Dividere le matrici con il processore: troppo complicato per quello che darebbe. Le matrici grandi vanno già a 1,6 migliaia di miliardi di prodotti al secondo, vicino al massimo di questa scheda.
+- **Provato e scartato**: scrivere in memoria i punteggi dell'attenzione e sommarli in un secondo giro (più lento), un nucleo unico per tutti gli esperti (c57), blocchi di lettura da 1.024 e 2.048, Gemma 26B QAT con le bozze leggendo dal disco (le bozze non ripagano la lettura), quattro colonne di pesi ternari in un giro solo con meno registri (più veloce con quattro, più lento con una e due, che sono quelle che servono).
+- **Dove si può ancora guadagnare in lettura** (misure del 2/1/2027, non fatto). Un blocco da 512 con Qwen4 costa circa 3,2 ms per token: 37% matrici normali (già vicine al massimo della scheda), 37% esperti, 9% attenzione, 6% strati ricorrenti (`GATED_DELTA_NET`). PolyStrata legge a circa 2 ms per token oltre i 10.000. Due le differenze, viste nei suoi sorgenti (licenza MIT):
+  - *Blocchi più grandi.* A ogni esperto toccano più parole per volta e la scheda rende di più. Da noi con blocchi da 2.048 la lettura passa da 327 a 351 token/s, ma servono circa 300 MB, e con tutto il modello in memoria non ci sono. Si potrebbe fare solo per i testi lunghi, lasciando sul disco gli esperti di qualche strato mentre si legge.
+  - *Strati ricorrenti a blocchi di 64 parole* (`gdn_wy_m3.metal`): moltiplicazioni fra matrici invece di una parola per volta. Da 3,2 a circa 0,5 ms per strato e blocco, stimato: un altro 5%.
+- **Non provato**: M3 e M5. Su M5 la lettura a passate è spenta di proposito, perché lì c'è un'unità per le matrici. Su M1 e M2 tutto questo resta spento.
+
 ## Ritmo e calore
 Un portatile senza ventola in una risposta lunga arriva a 85 gradi e poi rallenta da solo. In Impostazioni, "Ritmo" mette una piccola pausa dopo ogni passo di calcolo, in proporzione alla sua durata (2 secondi al massimo, quindi in lettura l'effetto è minore). Vale subito, anche a metà risposta, e non cambia il testo. Qwen4, un minuto di scrittura continua per ritmo, partendo da 50 gradi:
 
@@ -276,13 +390,13 @@ L'energia per token è quasi la stessa (0,95, 0,92 e 0,86 J): il ritmo serve a t
 **Banco di prova con la 0.5.1** (28/12/2026): 4 lavori sui file riusciti su 4 con Qwen4, da 27 a 124 secondi. Quattro minuti e mezzo di fila, picco di 96 gradi: per i lavori lunghi su un portatile senza ventola conviene il ritmo al 70%.
 
 ## Come procedere
-1. **Provare su altri Mac**, prima di tutto uno da 16 GB: è la misura che manca di più.
+1. **Provare su altri Mac**: dopo l'M2 da 8 GB e l'M4 da 16 GB (31/12/2026) mancano quelli da 24 GB in su e i chip Pro e Max.
 2. **Swap con 8 GB**: capire quali app lo provocano, e quanto cala chiudendole. Poi un uso più lungo di 12 minuti.
-3. **Inkling più veloce**: il tempo è diviso fra disco (37%) e scheda (63%). Un Mac con 16 GB toglie il primo del tutto.
+3. **Inkling più veloce**: il tempo è diviso fra disco (37%) e scheda (63%). Un Mac con 16 GB toglie il primo del tutto: su un M4 scrive a 21 token/s.
 4. Un'idea non ancora provata: un secondo file con le tre matrici di ogni esperto vicine.
 
 ## Attenzioni
-- **La modifica di Windows non basta**: la giostra dei modelli densi, il distacco del file, la lettura anticipata per previsione e i pesi ternari di Bonsai (`vertex-7` di Windows) usano funzioni di Windows e di NVIDIA. Su Mac un modello denso deve stare tutto in memoria, e Bonsai non compare nel catalogo. La previsione degli esperti (circa il 70% indovinato su Windows) è l'idea più interessante da portare qui.
+- **La modifica di Windows non basta**: la giostra dei modelli densi, il distacco del file, la lettura anticipata per previsione usano funzioni di Windows e di NVIDIA. Su Mac un modello denso deve stare tutto in memoria. I pesi ternari di Bonsai hanno calcoli scritti apposta per Metal dal motore 7 (`vertex-7` di Windows li aveva solo per NVIDIA). La previsione degli esperti (circa il 70% indovinato su Windows) è l'idea più interessante da portare qui.
 - **Un canale normale aperto sul file del modello** su Windows dimezza le letture dirette. Su macOS no: 3,66-3,69 GB/s con il solo canale diretto, 3,67-3,68 con il file anche mappato e aperto (giri alternati, 28/12/2026).
 - **Lo swap consuma il disco**: con 8 GB è il limite principale. In uso continuo, con VS Code aperto, si scrivono in media 100-350 MB al minuto, con picchi; a modello fermo zero. Succede anche con il solo motore, senza Vertex: al Mac restano circa 2,4 GB per tutto il resto. Quali app lo provochino non è stato misurato. Da provare: le stesse misure con le altre app chiuse, e con meno esperti in memoria (a 600 MB Qwen4 scrive a 12 token/s invece di 14).
 - `sudo sysctl iogpu.wired_limit_mb=N` alza il limite di Metal fino al riavvio. Può bloccare il Mac se N è troppo alto: solo con il consenso dell'utente.
