@@ -1,6 +1,6 @@
 import { TMP } from "./setup.ts"; import test from "node:test"; import assert from "node:assert/strict"; import fs from "node:fs"; import path from "node:path";
 const { autoCtx, llamaArgs, ownCache, ownCtx, riduci } = await import("../src/backends/llama.ts"), { listModels, weigh } = await import("../src/models.ts"), { DIRS, loadSettings, saveSettings } = await import("../src/config.ts");
-const { catalogo } = await import("../src/consigli.ts"), consigliati = (nostro: boolean) => catalogo(Infinity, nostro).map(c => c.id);
+const { catalogo } = await import("../src/consigli.ts"), { haBozze } = await import("../src/backends/piano.ts"), { sistema } = await import("../src/sistema/index.ts"), consigliati = (nostro: boolean) => catalogo(Infinity, nostro).map(c => c.id);
 /** Un GGUF minimo: metadati e intestazioni dei tensori, senza pesi veri. */
 function gguf(name: string, kv: Record<string, any>, tensors: string[]) {
   const p: Buffer[] = [], u32 = (n: number) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); p.push(b); }, u64 = (n: number) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); p.push(b); }, str = (s: string) => { u64(Buffer.byteLength(s)); p.push(Buffer.from(s)); };
@@ -51,14 +51,16 @@ test("un livello di contesto su quattro nei modelli ibridi, bozze nello stesso f
 test("modelli di bozze: si abbinano a quello denso accanto e non compaiono da soli", () => {
   const dir = path.join(DIRS.models, "Grande"); fs.mkdirSync(path.join(dir, "bozze"), { recursive: true }); fs.mkdirSync(path.join(DIRS.models, "Onda"), { recursive: true }); const fai = (n: string, arch: string, altro = {}) => fs.renameSync(gguf("t.gguf", { "general.architecture": arch, ...altro }, ["output.weight", "token_embd.weight", "blk.0.attn_q.weight"]), path.join(DIRS.models, n));
   fai("Grande/Grande-IQ2.gguf", "llama"); fai("Grande/bozze/Piccolo-Q4.gguf", "llama"); fai("Grande/Esperti.gguf", "x", { "x.expert_count": 8 }); fai("Onda/Onda.gguf", "ricursive"); fai("Onda/Onda-DFlash2-Q4.gguf", "dflash");
-  const l = listModels().filter(m => m.own), b = (id: string) => l.find(m => m.id === id)?.bozza; assert.deepEqual(l.map(m => m.id).sort(), ["Esperti", "Grande-IQ2", "Onda"]); assert.equal(b("Grande-IQ2"), path.join(dir, "bozze", "Piccolo-Q4.gguf")); assert.equal(b("Onda"), path.join(DIRS.models, "Onda", "Onda-DFlash2-Q4.gguf")); assert.equal(b("Esperti"), undefined);
+  const l = listModels().filter(m => m.own), b = (id: string) => l.find(m => m.id === id)?.bozza; assert.deepEqual(l.map(m => m.id).sort(), ["Esperti", "Grande-IQ2", "Onda"]); assert.equal(b("Grande-IQ2"), path.join(dir, "bozze", "Piccolo-Q4.gguf")); assert.equal(b("Onda"), path.join(DIRS.models, "Onda", "Onda-DFlash2-Q4.gguf"));
+  // A quelli a esperti si abbina solo sui Mac, e si usa soltanto se è quello giusto per quel tipo di modello: qui non lo è.
+  assert.equal(b("Esperti"), sistema.unificata ? path.join(dir, "bozze", "Piccolo-Q4.gguf") : undefined); assert.equal(haBozze({ arch: "x", moe: true, bozza: path.join(dir, "bozze", "Piccolo-Q4.gguf") }), false);
   // Fuori dai livelli resta sulla scheda solo l'uscita: la tabella delle parole sta in RAM.
   assert.equal(weigh({ path: path.join(dir, "Grande-IQ2.gguf") }).head, 128 / 2 ** 20); fs.rmSync(DIRS.models, { recursive: true });
 });
 test("due modelli con lo stesso nome si vedono tutti e due, e quello di prima non cambia nome", async () => {
   const { catalogState, ORIGINE } = await import("../src/downloads.ts"), F = "Inkling-2-Mini-UD-Q2_K_XL", dir = (d: string) => path.join(DIRS.models, d), mio = dir("Inkling-2-Mini"), suo = dir("Huihui-Inkling-2-Mini-abliterated");
   const fai = (d: string, giorno: number, n = F, arch = "x") => { fs.mkdirSync(d, { recursive: true }); const f = path.join(d, n + ".gguf"); fs.renameSync(gguf("t.gguf", { "general.architecture": arch }, ["output.weight"]), f); fs.utimesSync(f, giorno, giorno); return f; }, ids = () => Object.fromEntries(listModels().filter(m => m.own).map(m => [m.id, path.dirname(m.path)])), accanto = (d: string) => `${F} (${path.basename(d)})`;
-  const qui = () => catalogState(listModels(), true, 8).find(c => c.id === "inkling")!.state, s = path.join(DIRS.data, "settings.json");
+  const qui = () => catalogState(listModels(), true, 8).find(c => c.id === "inkling")!.state, s = path.join(DIRS.data, "settings.json"); fs.rmSync(DIRS.models, { recursive: true, force: true }); // se la prova prima si è interrotta
   fs.writeFileSync(s, JSON.stringify({ modelDirs: [DIRS.models] })); // senza, si vedono anche i modelli veri di chi lancia i test (LM Studio)
   fai(suo, 2000); assert.deepEqual(ids(), { [F]: suo }); fs.writeFileSync(path.join(suo, ORIGINE), "huihui-ai/Huihui-Inkling-2-Mini-abliterated-GGUF"); assert.equal(qui(), "assente", "quello di un altro autore non è quello del catalogo");
   // Nell'ordine dei file viene prima "Huihui", ma il nome semplice è di chi c'era già. E viceversa.
